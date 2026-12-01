@@ -1,0 +1,12 @@
+﻿__pycache__/
+*.pyc
+main.build/
+main.dist/
+main.onefile-build/
+dist/
+build/
+logs/
+data/
+*.log
+*.exe
+*.zip

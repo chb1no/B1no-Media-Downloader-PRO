@@ -1,0 +1,262 @@
+from PySide6.QtCore import Qt, QRect
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtWidgets import QLabel
+from qfluentwidgets import (
+    FluentIcon as FIF,
+    FluentWindow,
+    NavigationItemPosition,
+    NavigationWidget,
+)
+
+from app.task_manager import TaskManager
+from database.db_manager import DatabaseManager
+from pages.browser_page import BrowserPage
+from pages.download_page import DownloadPage
+from pages.playlist_page import PlaylistPage
+from pages.settings_saved_pages import SavedLinksPage, SettingsPage
+from pages.simple_pages import AboutPage
+from pages.task_pages import TaskListPage
+from ui.theme import (
+    FLUENT_ACCENT_LIGHT,
+    FONT_UI,
+    MUTED,
+    TEXT,
+    apply_fluent_theme,
+    apply_window_backdrop,
+    create_app_icon,
+    create_pro_badge_icon,
+)
+
+
+class EditionFooterWidget(NavigationWidget):
+    """Fluent 2 navigation footer card displaying edition and version with vector icon."""
+
+    def __init__(self, parent=None):
+        super().__init__(isSelectable=False, parent=parent)
+        self._icon = create_pro_badge_icon()
+        self.setFixedSize(40, 36)
+        self.setCursor(Qt.PointingHandCursor)
+
+    def setCompacted(self, isCompacted: bool):
+        if isCompacted == self.isCompacted:
+            return
+        self.isCompacted = isCompacted
+        if isCompacted:
+            self.setFixedSize(40, 36)
+        else:
+            self.setFixedSize(self.EXPAND_WIDTH, 46)
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+
+        if self.isCompacted:
+            if self.isPressed:
+                bg = QColor(255, 255, 255, 16)
+            elif self.isEnter:
+                bg = QColor(255, 255, 255, 22)
+            else:
+                bg = QColor(0, 0, 0, 0)
+
+            if bg.alpha() > 0:
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(bg)
+                painter.drawRoundedRect(self.rect().adjusted(2, 2, -2, -2), 6, 6)
+
+            pixmap = self._icon.pixmap(18, 18)
+            x = (self.width() - 18) // 2
+            y = (self.height() - 18) // 2
+            painter.drawPixmap(x, y, pixmap)
+            return
+
+        card_rect = self.rect().adjusted(4, 2, -4, -2)
+        if self.isPressed:
+            fill = QColor(255, 255, 255, 18)
+        elif self.isEnter:
+            fill = QColor(255, 255, 255, 15)
+        else:
+            fill = QColor(255, 255, 255, 9)
+
+        painter.setPen(QPen(QColor(255, 255, 255, 22), 1))
+        painter.setBrush(fill)
+        painter.drawRoundedRect(card_rect, 8, 8)
+
+        pixmap = self._icon.pixmap(20, 20)
+        painter.drawPixmap(card_rect.left() + 10, card_rect.top() + (card_rect.height() - 20) // 2, pixmap)
+
+        text_x = card_rect.left() + 38
+        text_w = card_rect.width() - 46
+
+        painter.setPen(QColor(TEXT))
+        painter.setFont(QFont(FONT_UI, 9, QFont.DemiBold))
+        painter.drawText(
+            QRect(text_x, card_rect.top() + 5, text_w, 16),
+            Qt.AlignLeft | Qt.AlignVCenter,
+            "PRO Edition",
+        )
+
+        painter.setPen(QColor(MUTED))
+        painter.setFont(QFont(FONT_UI, 8))
+        painter.drawText(
+            QRect(text_x, card_rect.top() + 21, text_w, 15),
+            Qt.AlignLeft | Qt.AlignVCenter,
+            "Version 5.5",
+        )
+
+
+class MainWindow(FluentWindow):
+    def __init__(self):
+        apply_fluent_theme()
+        super().__init__()
+
+        self.setWindowTitle("B1no Media Downloader")
+        self.setWindowIcon(create_app_icon())
+        self.resize(1380, 880)
+        self.setMinimumSize(1240, 780)
+
+        self.db = DatabaseManager()
+        self.task_manager = TaskManager(self.db, max_concurrent=3)
+
+        self._init_title_bar()
+        self._init_navigation()
+        self._init_pages()
+        apply_window_backdrop(self)
+
+    def _init_title_bar(self):
+        pro_tag = QLabel("PRO", self.titleBar)
+        pro_tag.setAlignment(Qt.AlignCenter)
+        pro_tag.setFixedHeight(20)
+        pro_tag.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        pro_tag.setStyleSheet(
+            f"background: rgba(76, 194, 255, 26);"
+            f"color: {FLUENT_ACCENT_LIGHT};"
+            f"border: 1px solid rgba(76, 194, 255, 85);"
+            f"border-radius: 5px;"
+            f"padding: 0 7px;"
+            f"font-family: '{FONT_UI}';"
+            f"font-size: 10px;"
+            f"font-weight: 700;"
+        )
+        # Insert directly after FluentTitleBar's titleLabel and before the trailing stretch
+        self.titleBar.hBoxLayout.insertSpacing(2, 6)
+        self.titleBar.hBoxLayout.insertWidget(3, pro_tag, 0, Qt.AlignLeft | Qt.AlignVCenter)
+
+    def _init_navigation(self):
+        self.navigationInterface.setExpandWidth(232)
+        self.navigationInterface.setMinimumExpandWidth(1080)
+        self.navigationInterface.setReturnButtonVisible(False)
+        self.navigationInterface.setAcrylicEnabled(True)
+
+    def _init_pages(self):
+        self.download_page = DownloadPage(self.task_manager, self.db)
+        self.browser_page = BrowserPage(self.task_manager, self.db)
+        self.history_page = TaskListPage(
+            "Таталтын түүх",
+            "Бүх таталтын түүх, шүүлтүүр болон дахин татах удирдлага.",
+            self.task_manager,
+            self.db,
+            mode="ALL",
+        )
+        self.active_page = TaskListPage(
+            "Татаж байгаа",
+            "Одоо татагдаж буй болон түр зогсоосон таталтууд.",
+            self.task_manager,
+            self.db,
+            mode="ACTIVE",
+        )
+        self.completed_page = TaskListPage(
+            "Дууссан файлууд",
+            "Амжилттай татагдсан файлууд — шууд тоглуулах болон хавтас нээх.",
+            self.task_manager,
+            self.db,
+            mode="COMPLETED",
+        )
+        self.playlist_page = PlaylistPage(self.task_manager)
+        self.saved_links_page = SavedLinksPage(self.db, self.task_manager)
+        self.settings_page = SettingsPage(self.db, self.task_manager)
+        self.about_page = AboutPage()
+
+        self.pages = [
+            self.download_page,
+            self.browser_page,
+            self.history_page,
+            self.active_page,
+            self.completed_page,
+            self.playlist_page,
+            self.saved_links_page,
+            self.settings_page,
+            self.about_page,
+        ]
+
+        route_names = [
+            "downloadPage",
+            "browserPage",
+            "historyPage",
+            "activePage",
+            "completedPage",
+            "playlistPage",
+            "savedLinksPage",
+            "settingsPage",
+            "aboutPage",
+        ]
+        for page, name in zip(self.pages, route_names):
+            page.setObjectName(name)
+
+        # Preserve inner workspace padding expected by pages inside StackedWidget
+        self.stackedWidget.hBoxLayout.setContentsMargins(20, 18, 20, 18)
+
+        # Primary capture & playlists
+        self.addSubInterface(self.download_page, FIF.DOWNLOAD, "Татах", isTransparent=True)
+        self.addSubInterface(self.browser_page, FIF.GLOBE, "Вэб хөтөч", isTransparent=True)
+        self.addSubInterface(self.playlist_page, FIF.LIBRARY, "Playlist татах", isTransparent=True)
+        self.addSubInterface(self.saved_links_page, FIF.LINK, "Хадгалсан линкүүд", isTransparent=True)
+
+        self.navigationInterface.addSeparator(NavigationItemPosition.TOP)
+
+        # Queue & history
+        self.addSubInterface(self.active_page, FIF.CLOUD_DOWNLOAD, "Татаж байгаа", isTransparent=True)
+        self.addSubInterface(self.completed_page, FIF.COMPLETED, "Дууссан файлууд", isTransparent=True)
+        self.addSubInterface(self.history_page, FIF.HISTORY, "Таталтын түүх", isTransparent=True)
+
+        # Bottom system navigation
+        self.navigationInterface.addSeparator(NavigationItemPosition.BOTTOM)
+        self.addSubInterface(
+            self.settings_page,
+            FIF.SETTING,
+            "Тохиргоо",
+            position=NavigationItemPosition.BOTTOM,
+            isTransparent=True,
+        )
+        self.addSubInterface(
+            self.about_page,
+            FIF.INFO,
+            "Бидний тухай",
+            position=NavigationItemPosition.BOTTOM,
+            isTransparent=True,
+        )
+
+        self.edition_footer = EditionFooterWidget(self.navigationInterface)
+        self.navigationInterface.addWidget(
+            routeKey="editionFooter",
+            widget=self.edition_footer,
+            onClick=lambda: self.switchTo(self.about_page),
+            position=NavigationItemPosition.BOTTOM,
+            tooltip="B1no Media Downloader PRO Edition • Version 5.5",
+        )
+
+        self.stackedWidget.currentChanged.connect(self._on_page_changed)
+        self.switch_page(0)
+
+    def _on_page_changed(self, _index: int):
+        page = self.stackedWidget.currentWidget()
+        if page is not None and hasattr(page, "refresh"):
+            page.refresh()
+
+    def switch_page(self, idx: int):
+        if 0 <= idx < len(self.pages):
+            page = self.pages[idx]
+            self.switchTo(page)
+            if hasattr(page, "refresh"):
+                page.refresh()
