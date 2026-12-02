@@ -1,4 +1,4 @@
-# B1no Media Downloader PRO v1.1.0
+﻿# B1no Media Downloader PRO v1.1.0
 
 Windows десктоп болон хөтөчийн өргөтгөл (Chrome/Edge Companion) бурэн хөргөтгөл нэгож хурдалаай видео, аудио татагЧ.
 
@@ -21,3 +21,4 @@ Windows десктоп болон хөтөчийн өргөтгөл (Chrome/Edge
 ## ХΥгжʿүлэгчийн Санамж (Build from Source)
 * Эх кодыг clone хийсний дараа `bin/` хавтас дотор `ffmpeg.exe` болон `deno.exe` файлуудыг байрылуулна (GitHub-ийн 100MB хязгаарас шалтаалаан репод ороогүй).
 * Угсралтын дөрмийг `BUILD_RULES.md` файлаас харж, `build_release.bat` файлаар угсарна.
+
