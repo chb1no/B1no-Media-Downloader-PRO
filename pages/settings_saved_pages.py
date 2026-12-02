@@ -1,5 +1,5 @@
 from pathlib import Path
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPalette
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFileDialog
 from qfluentwidgets import (
@@ -24,6 +24,63 @@ from widgets.neon_widgets import NeonCard
 from core.models import DownloadTask
 from app.task_manager import TaskManager
 from database.db_manager import DatabaseManager
+
+
+class FluentFixedSpinBox(SpinBox):
+    """SpinBox subclass ensuring internal QLineEdit keeps full visible width and #FFFFFF text on dark Fluent 2."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumHeight(34)
+        self._apply_contrast_style()
+
+    def _apply_contrast_style(self):
+        self.setStyleSheet(
+            self.styleSheet()
+            + "\nSpinBox, FluentFixedSpinBox { min-height: 32px; color: #FFFFFF; padding: 0px 80px 0 10px; }"
+            + "\nSpinBox QLineEdit, FluentFixedSpinBox QLineEdit { color: #FFFFFF; background: transparent; border: none; font-weight: 600; padding: 0px; }"
+        )
+        white = QColor("#FFFFFF")
+        pal = self.palette()
+        pal.setColor(QPalette.ColorRole.Text, white)
+        pal.setColor(QPalette.ColorRole.WindowText, white)
+        pal.setColor(QPalette.ColorRole.ButtonText, white)
+        self.setPalette(pal)
+        le = self.lineEdit()
+        if le is not None:
+            le_pal = le.palette()
+            le_pal.setColor(QPalette.ColorRole.Text, white)
+            le.setPalette(le_pal)
+            le.setStyleSheet("color: #FFFFFF; background: transparent; border: none; font-weight: 600; padding: 0px;")
+
+    def _fix_edit_geometry(self):
+        le = self.lineEdit()
+        if le is None:
+            return
+        right_reserve = 76 if not self.isReadOnly() else 10
+        w = max(48, self.width() - 10 - right_reserve)
+        h = max(24, self.height() - 4)
+        le.setGeometry(10, 2, w, h)
+        le.show()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._fix_edit_geometry()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._fix_edit_geometry()
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() in (QEvent.Type.StyleChange, QEvent.Type.FontChange, QEvent.Type.PaletteChange):
+            self._fix_edit_geometry()
+
+    def event(self, e):
+        res = super().event(e)
+        if e.type() == QEvent.Type.LayoutRequest:
+            self._fix_edit_geometry()
+        return res
 
 
 class SettingsPage(QWidget):
@@ -83,10 +140,9 @@ class SettingsPage(QWidget):
         # 2. Нэг зэрэг татах урсгал
         r2 = QHBoxLayout()
         r2.setSpacing(12)
-        self.conc_spin = SpinBox()
+        self.conc_spin = FluentFixedSpinBox()
         self.conc_spin.setRange(1, 5)
         self.conc_spin.setFixedSize(220, 38)
-        self._style_spin_box(self.conc_spin)
         r2.addWidget(self._mk_label("Нэг зэрэг татах урсгал (1–5):"))
         r2.addWidget(self.conc_spin)
         r2.addStretch()
@@ -95,12 +151,11 @@ class SettingsPage(QWidget):
         # 3. Хурдны хязгаар
         r3 = QHBoxLayout()
         r3.setSpacing(12)
-        self.speed_spin = SpinBox()
+        self.speed_spin = FluentFixedSpinBox()
         self.speed_spin.setRange(0, 500000)
         self.speed_spin.setSingleStep(500)
         self.speed_spin.setSuffix("  KB/s")
         self.speed_spin.setFixedSize(220, 38)
-        self._style_spin_box(self.speed_spin)
         r3.addWidget(self._mk_label("Хурдны хязгаар (0 = Хязгааргүй):"))
         r3.addWidget(self.speed_spin)
         r3.addStretch()
@@ -141,24 +196,14 @@ class SettingsPage(QWidget):
 
         root.addWidget(body, 1)
 
-    def _style_spin_box(self, spin: SpinBox):
-        """Force crisp high-contrast white text on SpinBox and its inner QLineEdit."""
-        spin.setStyleSheet(
-            spin.styleSheet()
-            + "\nSpinBox, SpinBox QLineEdit { color: #FFFFFF; font-weight: 600; }"
-        )
-        pal = spin.palette()
-        white = QColor("#FFFFFF")
-        pal.setColor(QPalette.ColorRole.Text, white)
-        pal.setColor(QPalette.ColorRole.WindowText, white)
-        pal.setColor(QPalette.ColorRole.ButtonText, white)
-        spin.setPalette(pal)
-        le = spin.lineEdit()
-        if le is not None:
-            le_pal = le.palette()
-            le_pal.setColor(QPalette.ColorRole.Text, white)
-            le.setPalette(le_pal)
-            le.setStyleSheet("color: #FFFFFF; font-weight: 600; background: transparent;")
+    @staticmethod
+    def _safe_int(value, default: int) -> int:
+        try:
+            if value is None or str(value).strip() == "":
+                return default
+            return int(float(str(value).strip()))
+        except (TypeError, ValueError):
+            return default
 
     def _browse_dir(self):
         folder = QFileDialog.getExistingDirectory(self, "Хадгалах хавтас сонгох", self.dir_input.text())
@@ -167,11 +212,17 @@ class SettingsPage(QWidget):
 
     def load_values(self):
         cfg = self.db.get_all_settings()
-        self.dir_input.setText(cfg.get("save_dir", str(Path.home() / "Downloads")))
-        self.conc_spin.setValue(int(cfg.get("max_concurrent", 3)))
-        self.speed_spin.setValue(int(cfg.get("speed_limit_kbps", 0)))
-        self.fmt_combo.setCurrentText(cfg.get("default_format", "BEST"))
-        self.cookie_combo.setCurrentText(cfg.get("cookie_browser", "Auto (No Cookie)"))
+        self.dir_input.setText(cfg.get("save_dir") or str(Path.home() / "Downloads"))
+        conc_raw = cfg.get("max_concurrent")
+        if conc_raw in (None, ""):
+            conc_raw = cfg.get("concurrent_downloads", 3)
+        speed_raw = cfg.get("speed_limit_kbps")
+        if speed_raw in (None, ""):
+            speed_raw = cfg.get("speed_limit", 0)
+        self.conc_spin.setValue(self._safe_int(conc_raw, 3))
+        self.speed_spin.setValue(self._safe_int(speed_raw, 0))
+        self.fmt_combo.setCurrentText(cfg.get("default_format") or "BEST")
+        self.cookie_combo.setCurrentText(cfg.get("cookie_browser") or "Auto (No Cookie)")
 
     def save_values(self):
         self.db.set_setting("save_dir", self.dir_input.text().strip())
