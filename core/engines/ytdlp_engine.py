@@ -107,12 +107,76 @@ def _normalize_stream_url(url: str, detected_by: str = "") -> tuple[str, dict]:
     return clean_url, extra_headers
 
 
-def _build_unique_outtmpl(save_dir: Path, raw_title: str, format_code: str) -> tuple[str, Optional[str]]:
+_TITLE_PIPE_SUFFIX_RE = re.compile(r"\s*\|[^|]*$")
+_TITLE_DASH_SUFFIX_RE = re.compile(
+    r"\s*[-–—]\s*(?:"
+    r"watch(?:\s+online)?|view(?:\s+online)?|stream(?:\s+online)?|free(?:\s+online)?|"
+    r"full\s+movie|download|online|hd|wowkino|lolokino|youtube|vimeo|tiktok|facebook|instagram|"
+    r"үзэх|шууд|монгол"
+    r").*$",
+    re.IGNORECASE,
+)
+_GENERIC_TITLES = {
+    "master",
+    "stream video",
+    "index",
+    "playlist",
+    "b1no browser - tab",
+    "untitled video",
+    "untitled",
+    "watch",
+    "home",
+    "video",
+}
+
+
+def sanitize_page_title(raw_title: str) -> str:
+    """Clean page title by stripping site suffixes and Windows-forbidden filename chars."""
+    text = (raw_title or "").strip()
+    if not text:
+        return ""
+    lower = text.lower()
+    if lower.startswith(("http://", "https://")) or lower in _GENERIC_TITLES:
+        return ""
+
+    for _ in range(4):
+        updated = _TITLE_PIPE_SUFFIX_RE.sub("", text).strip()
+        updated = _TITLE_DASH_SUFFIX_RE.sub("", updated).strip()
+        if updated == text:
+            break
+        text = updated
+
+    text = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "", text)
+    text = re.sub(r"\s+", " ", text).strip(" .")
+    if not text or text.lower() in _GENERIC_TITLES or text.lower().startswith(("http://", "https://")):
+        return ""
+    return text[:110].strip(" .")
+
+
+def _build_unique_outtmpl(
+    save_dir: Path,
+    raw_title: str,
+    format_code: str,
+    page_title: str = "",
+    output_filename: str = "",
+) -> tuple[str, Optional[str]]:
+    explicit_stem = Path(output_filename).stem if output_filename else ""
+    preferred_name = sanitize_page_title(explicit_stem) or sanitize_page_title(page_title)
+    if preferred_name:
+        base_name = preferred_name[:110]
+        existing = any(
+            (save_dir / f"{base_name}{ext}").exists()
+            for ext in (".mp4", ".mp3", ".mkv", ".webm", ".m4a")
+        )
+        if existing:
+            stamp = datetime.now().strftime("%H%M%S")
+            base_name = f"{base_name}_{stamp}"
+        return str(save_dir / f"{base_name}.%(ext)s"), base_name
+
     clean_title = re.sub(r'[\\/*?:"<>|]', "", (raw_title or "").strip()).strip()
-    generic_names = {"master", "stream video", "index", "playlist", "b1no browser - tab", "untitled video"}
     is_generic = (
         not clean_title
-        or clean_title.lower() in generic_names
+        or clean_title.lower() in _GENERIC_TITLES
         or clean_title.startswith("http")
     )
 
@@ -344,9 +408,21 @@ class YtDlpEngine(BaseDownloadEngine):
         save_dir = Path(task.save_dir or (Path.home() / "Downloads"))
         save_dir.mkdir(parents=True, exist_ok=True)
 
-        outtmpl_str, resolved_base_name = _build_unique_outtmpl(save_dir, task.title, task.format_code)
+        page_title = getattr(task, "page_title", "") or ""
+        output_filename = getattr(task, "output_filename", "") or ""
+        outtmpl_str, resolved_base_name = _build_unique_outtmpl(
+            save_dir,
+            task.title,
+            task.format_code,
+            page_title=page_title,
+            output_filename=output_filename,
+        )
+        has_explicit_filename = bool(sanitize_page_title(Path(output_filename).stem if output_filename else "") or sanitize_page_title(page_title))
         if resolved_base_name:
             task.title = resolved_base_name
+            if has_explicit_filename:
+                ext_suffix = ".mp3" if (self.has_ffmpeg and task.format_code in ("MP3", "MP3 HQ")) else ".mp4"
+                task.output_filename = f"{resolved_base_name}{ext_suffix}"
 
         last_emit_time = [0.0]
 
@@ -416,9 +492,10 @@ class YtDlpEngine(BaseDownloadEngine):
                 with yt_dlp.YoutubeDL(opts) as ydl:
                     info = ydl.extract_info(target_url, download=True)
                     if info:
-                        extracted = (info.get("title") or "").strip()
-                        if extracted and extracted.lower() not in ("master", "index", "playlist"):
-                            task.title = extracted
+                        if not has_explicit_filename:
+                            extracted = (info.get("title") or "").strip()
+                            if extracted and extracted.lower() not in ("master", "index", "playlist"):
+                                task.title = extracted
                         final_path = ydl.prepare_filename(info)
                         if self.has_ffmpeg and task.format_code in ("MP3", "MP3 HQ"):
                             final_path = str(Path(final_path).with_suffix(".mp3"))

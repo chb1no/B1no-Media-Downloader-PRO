@@ -32,7 +32,7 @@ function buildTagInfo(item) {
   const sUrl = (item.stream_url || "").toLowerCase();
   const isAd = Boolean(item.is_ad || item.is_promo);
   const isDrm = Boolean(item.is_drm);
-  const isMaster = !isAd && !isDrm && (Boolean(item.is_master) || /master\.(txt|m3u8)|index\.m3u8/i.test(sUrl));
+  const isMaster = !isAd && !isDrm && (Boolean(item.is_master) || /(?:^|\/)master\.(txt|m3u8)(\?|#|$)/i.test(sUrl));
 
   if (isAd) {
     return { text: "PROMO / AD", cls: "stream-tag ad", rowCls: "stream-item is-ad" };
@@ -57,8 +57,145 @@ function buildTagInfo(item) {
   return { text: "MEDIA", cls: "stream-tag", rowCls: "stream-item" };
 }
 
+function getPopupBaseUrl(rawUrl) {
+  return String(rawUrl || "").split(/[?#]/)[0];
+}
+
+function getPopupDomain(rawUrl) {
+  try {
+    return new URL(String(rawUrl)).hostname.toLowerCase().replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+}
+
+function isPopupMaster(item) {
+  if (!item || item.is_ad || item.is_promo || item.is_drm) return false;
+  const s = (item.stream_url || "").toLowerCase();
+  return Boolean(item.is_master) || /(?:^|\/)master\.(txt|m3u8)(\?|#|$)/i.test(s);
+}
+
+function getPopupStreamKind(item) {
+  const s = (item?.stream_url || "").toLowerCase();
+  const by = (item?.detected_by || "").toLowerCase();
+  if (item?.is_ad || item?.is_promo) return "AD";
+  if (item?.is_drm || /cenc/i.test(s)) return "DRM";
+  if (/(\.mpd(\?|#|$)|manifest\.mpd)/i.test(s) || by.includes("mpegdash")) return "DASH";
+  if (
+    item?.is_master ||
+    /(\.m3u8(\?|#|$)|master\.(txt|m3u8)|index\.(txt|m3u8)|playlist\.(txt|m3u8)|\/(hls|m3u8|manifest)\/)/i.test(s) ||
+    by.includes("hls")
+  ) {
+    return "HLS";
+  }
+  return "MEDIA";
+}
+
+function hasSamePopupDuration(a, b) {
+  const da = Number(a?.duration_sec) || 0;
+  const db = Number(b?.duration_sec) || 0;
+  if (da > 0 && db > 0 && da === db) return true;
+  const ta = (a?.duration_text || "").trim();
+  const tb = (b?.duration_text || "").trim();
+  return Boolean(ta && tb && ta === tb);
+}
+
+function mergePopupItems(prev, item, preferItemUrl = true) {
+  const nonEmpty = Object.fromEntries(
+    Object.entries(item).filter(([, v]) => v !== "" && v !== undefined && v !== null && v !== false && v !== 0)
+  );
+  if (!preferItemUrl) {
+    return {
+      ...item,
+      ...prev,
+      duration_sec: Math.max(Number(prev.duration_sec) || 0, Number(item.duration_sec) || 0),
+      duration_text: prev.duration_text || item.duration_text || "",
+      referer: prev.referer || item.referer || "",
+      origin: prev.origin || item.origin || "",
+      userAgent: prev.userAgent || item.userAgent || "",
+      page_title: prev.page_title || item.page_title || "",
+      is_master: Boolean(prev.is_master) || Boolean(item.is_master),
+      is_drm: Boolean(prev.is_drm) || Boolean(item.is_drm),
+      is_ad: Boolean(prev.is_ad) || Boolean(item.is_ad),
+    };
+  }
+  return {
+    ...prev,
+    ...nonEmpty,
+    base_key: item.base_key || getPopupBaseUrl(item.stream_url) || prev.base_key || "",
+    is_master: Boolean(prev.is_master) || Boolean(item.is_master),
+    is_drm: Boolean(prev.is_drm) || Boolean(item.is_drm),
+    is_ad: Boolean(prev.is_ad) || Boolean(item.is_ad),
+    duration_sec: Math.max(Number(prev.duration_sec) || 0, Number(item.duration_sec) || 0),
+    duration_text: prev.duration_text || item.duration_text || "",
+  };
+}
+
+function popupStreamRank(item) {
+  if (item.is_ad || item.is_promo) return 4;
+  if (item.is_drm) return 3;
+  if (isPopupMaster(item)) return 0;
+  if (/index\.m3u8/i.test((item.stream_url || "").toLowerCase())) return 1;
+  return 2;
+}
+
+function deduplicateStreams(streams) {
+  const out = [];
+  for (const rawItem of streams) {
+    const rawUrl = rawItem?.stream_url || "";
+    const baseUrl = getPopupBaseUrl(rawUrl) || rawItem?.base_key || "";
+    if (!rawUrl && !baseUrl) continue;
+    const item = { ...rawItem, base_key: baseUrl };
+    const domain = getPopupDomain(rawUrl);
+    const kind = getPopupStreamKind(item);
+    const itemIsMaster = isPopupMaster(item);
+
+    const baseIdx = out.findIndex((ex) => (getPopupBaseUrl(ex.stream_url) || ex.base_key || "") === baseUrl);
+    if (baseIdx >= 0) {
+      out[baseIdx] = mergePopupItems(out[baseIdx], item, true);
+      continue;
+    }
+
+    if (!itemIsMaster && kind === "HLS" && domain) {
+      const masterIdx = out.findIndex((ex) => getPopupDomain(ex.stream_url) === domain && isPopupMaster(ex));
+      if (masterIdx >= 0) {
+        out[masterIdx] = mergePopupItems(out[masterIdx], item, false);
+        continue;
+      }
+    }
+
+    if (domain && kind !== "AD" && kind !== "DRM") {
+      const sameDurIdx = out.findIndex(
+        (ex) => getPopupDomain(ex.stream_url) === domain && getPopupStreamKind(ex) === kind && hasSamePopupDuration(ex, item)
+      );
+      if (sameDurIdx >= 0) {
+        const keepPrevUrl = isPopupMaster(out[sameDurIdx]) && !itemIsMaster;
+        out[sameDurIdx] = mergePopupItems(out[sameDurIdx], item, !keepPrevUrl);
+        continue;
+      }
+    }
+
+    let merged = item;
+    if (itemIsMaster && domain) {
+      for (let i = out.length - 1; i >= 0; i--) {
+        if (getPopupDomain(out[i].stream_url) === domain && getPopupStreamKind(out[i]) === "HLS" && !isPopupMaster(out[i])) {
+          merged = mergePopupItems(out[i], merged, true);
+          out.splice(i, 1);
+        }
+      }
+    }
+    out.push(merged);
+  }
+  return out.sort((a, b) => {
+    const ra = popupStreamRank(a);
+    const rb = popupStreamRank(b);
+    if (ra !== rb) return ra - rb;
+    return (Number(b.duration_sec) || 0) - (Number(a.duration_sec) || 0);
+  });
+}
+
 function renderStreams(streams) {
-  cachedStreams = Array.isArray(streams) ? streams : [];
+  cachedStreams = deduplicateStreams(Array.isArray(streams) ? streams : []);
   const hideAds = Boolean(chkHideAds?.checked);
   const visible = hideAds ? cachedStreams.filter((it) => !(it.is_ad || it.is_promo)) : cachedStreams;
 
@@ -102,6 +239,7 @@ function renderStreams(streams) {
         type: "SEND_CAPTURE",
         tab: activeTab,
         stream_url: sUrl,
+        page_title: item.page_title || activeTab?.title || "",
         referer: item.referer || activeTab?.url || "",
         origin: item.origin || "",
         userAgent: item.userAgent || navigator.userAgent,
@@ -154,6 +292,7 @@ btnSendPage.addEventListener("click", async () => {
     type: "SEND_CAPTURE",
     tab: activeTab,
     stream_url: "",
+    page_title: activeTab?.title || "",
     referer: activeTab?.url || "",
     origin: pageOrigin,
     userAgent: navigator.userAgent,

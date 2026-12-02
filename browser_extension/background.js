@@ -9,29 +9,127 @@ const VIDEO_MIME_RE = /^(video\/(mp4|webm|quicktime|x-flv|x-matroska|3gpp|mp2t)|
 const STORAGE_PREFIX = "tab_streams_";
 
 function getBaseUrlKey(rawUrl) {
+  return String(rawUrl || "").split(/[?#]/)[0];
+}
+
+function getStreamDomain(rawUrl) {
   try {
-    const u = new URL(String(rawUrl));
-    const pathLower = (u.pathname || "").toLowerCase();
-    if (pathLower.endsWith("/videoplayback") || pathLower.endsWith(".php")) {
-      const keep = [];
-      for (const key of ["id", "v", "file", "data", "itag"]) {
-        const val = u.searchParams.get(key);
-        if (val) keep.push(`${key}=${val}`);
-      }
-      return `${u.origin}${u.pathname}${keep.length ? "?" + keep.join("&") : ""}`;
-    }
-    return `${u.origin}${u.pathname}`;
+    return new URL(String(rawUrl)).hostname.toLowerCase().replace(/^www\./, "");
   } catch {
-    return String(rawUrl || "").split(/[?#]/)[0];
+    return "";
   }
+}
+
+function isMasterStream(item) {
+  if (!item || item.is_ad || item.is_promo || item.is_drm) return false;
+  const s = (item.stream_url || "").toLowerCase();
+  return Boolean(item.is_master) || /(?:^|\/)master\.(txt|m3u8)(\?|#|$)/i.test(s);
+}
+
+function getStreamKind(item) {
+  const s = (item?.stream_url || "").toLowerCase();
+  const by = (item?.detected_by || "").toLowerCase();
+  if (item?.is_ad || item?.is_promo || AD_RE.test(s)) return "AD";
+  if (item?.is_drm || /cenc/i.test(s)) return "DRM";
+  if (/(\.mpd(\?|#|$)|manifest\.mpd)/i.test(s) || by.includes("mpegdash")) return "DASH";
+  if (
+    item?.is_master ||
+    /(\.m3u8(\?|#|$)|master\.(txt|m3u8)|index\.(txt|m3u8)|playlist\.(txt|m3u8)|\/(hls|m3u8|manifest)\/)/i.test(s) ||
+    by.includes("hls")
+  ) {
+    return "HLS";
+  }
+  return "MEDIA";
+}
+
+function hasSameDuration(a, b) {
+  const da = Number(a?.duration_sec) || 0;
+  const db = Number(b?.duration_sec) || 0;
+  if (da > 0 && db > 0 && da === db) return true;
+  const ta = (a?.duration_text || "").trim();
+  const tb = (b?.duration_text || "").trim();
+  return Boolean(ta && tb && ta === tb);
+}
+
+function mergeStreamEntries(prev, incoming, preferIncomingUrl = true) {
+  const useIncoming = Boolean(preferIncomingUrl);
+  return {
+    ...(useIncoming ? prev : incoming),
+    ...(useIncoming ? incoming : prev),
+    base_key: (useIncoming ? incoming.base_key : prev.base_key) || prev.base_key || incoming.base_key || "",
+    stream_url: (useIncoming ? incoming.stream_url : prev.stream_url) || prev.stream_url || incoming.stream_url || "",
+    url: (useIncoming ? incoming.url : prev.url) || prev.url || incoming.url || "",
+    page_title: incoming.page_title || prev.page_title || "",
+    title: (useIncoming ? incoming.title : prev.title) || prev.title || incoming.title || "",
+    referer: incoming.referer || prev.referer || "",
+    origin: incoming.origin || prev.origin || "",
+    userAgent: incoming.userAgent || prev.userAgent || "",
+    is_promo: Boolean(prev.is_promo || incoming.is_promo),
+    is_ad: Boolean(prev.is_ad || incoming.is_ad),
+    is_drm: Boolean(prev.is_drm || incoming.is_drm),
+    is_master: Boolean(prev.is_master || incoming.is_master),
+    quality: (useIncoming ? incoming.quality || prev.quality : prev.quality || incoming.quality) || "",
+    duration_sec: Math.max(Number(prev.duration_sec) || 0, Number(incoming.duration_sec) || 0),
+    duration_text: prev.duration_text || incoming.duration_text || "",
+    detected_by: (useIncoming ? incoming.detected_by || prev.detected_by : prev.detected_by || incoming.detected_by) || "",
+    detected_at: incoming.detected_at || prev.detected_at || "",
+  };
+}
+
+function consolidateStreamList(list) {
+  const out = [];
+  for (const rawItem of list) {
+    if (!rawItem?.stream_url) continue;
+    const item = { ...rawItem, base_key: rawItem.base_key || getBaseUrlKey(rawItem.stream_url) };
+    const domain = getStreamDomain(item.stream_url);
+    const kind = getStreamKind(item);
+    const itemIsMaster = isMasterStream(item);
+
+    const baseIdx = out.findIndex((it) => (it.base_key || getBaseUrlKey(it.stream_url)) === item.base_key);
+    if (baseIdx >= 0) {
+      out[baseIdx] = mergeStreamEntries(out[baseIdx], item, true);
+      continue;
+    }
+
+    if (!itemIsMaster && kind === "HLS" && domain) {
+      const masterIdx = out.findIndex((it) => getStreamDomain(it.stream_url) === domain && isMasterStream(it));
+      if (masterIdx >= 0) {
+        out[masterIdx] = mergeStreamEntries(out[masterIdx], item, false);
+        continue;
+      }
+    }
+
+    if (domain && kind !== "AD" && kind !== "DRM") {
+      const sameDurIdx = out.findIndex(
+        (it) => getStreamDomain(it.stream_url) === domain && getStreamKind(it) === kind && hasSameDuration(it, item)
+      );
+      if (sameDurIdx >= 0) {
+        const keepPrevUrl = isMasterStream(out[sameDurIdx]) && !itemIsMaster;
+        out[sameDurIdx] = mergeStreamEntries(out[sameDurIdx], item, !keepPrevUrl);
+        continue;
+      }
+    }
+
+    let merged = item;
+    if (itemIsMaster && domain) {
+      for (let i = out.length - 1; i >= 0; i--) {
+        if (getStreamDomain(out[i].stream_url) === domain && getStreamKind(out[i]) === "HLS" && !isMasterStream(out[i])) {
+          merged = mergeStreamEntries(out[i], merged, true);
+          out.splice(i, 1);
+        }
+      }
+    }
+    out.push(merged);
+  }
+  return out;
 }
 
 function streamRank(item) {
   if (item.is_ad || item.is_promo) return 4;
   if (item.is_drm) return 3;
-  if (item.is_master) return 0;
+  if (isMasterStream(item)) return 0;
   const s = (item.stream_url || "").toLowerCase();
-  if (/master\.(txt|m3u8)|index\.m3u8/i.test(s)) return 1;
+  if (/index\.m3u8/i.test(s)) return 1;
   return 2;
 }
 
@@ -88,7 +186,8 @@ async function sendToBridge(payload) {
 
 async function buildPayloadForTab(tab, streamUrl = "", opts = {}) {
   const pageUrl = tab?.url || "";
-  const title = tab?.title || "";
+  const rawPageTitle = (opts.page_title || tab?.title || "").trim();
+  const title = (opts.title || rawPageTitle || "").trim();
   const cookies = await readCookiesHeader(pageUrl || streamUrl);
   let referer = opts.referer || pageUrl;
   if (!referer && streamUrl) {
@@ -107,6 +206,7 @@ async function buildPayloadForTab(tab, streamUrl = "", opts = {}) {
     url: pageUrl,
     stream_url: streamUrl,
     title,
+    page_title: rawPageTitle,
     cookies,
     referer,
     origin,
@@ -144,69 +244,83 @@ async function recordStream(details, reason = "") {
 
     const existing = await getTabStreams(tabId);
     const baseKey = getBaseUrlKey(url);
-    const prevIdx = existing.findIndex(
-      (item) => (item.base_key || getBaseUrlKey(item.stream_url)) === baseKey
-    );
+    const isAd = Boolean(reqIsAd || AD_RE.test(url));
+    const isDrm = Boolean(reqIsDrm || /cenc/i.test(url));
+    const isMaster = Boolean(reqIsMaster) || (!isAd && !isDrm && /(?:^|\/)master\.(txt|m3u8)(\?|#|$)/i.test(url));
+    const durSec = Number(reqDurationSec) || 0;
 
     let tab = null;
     try { tab = await chrome.tabs.get(tabId); } catch { tab = null; }
 
-    const isAd = Boolean(reqIsAd || AD_RE.test(url));
-    const isDrm = Boolean(reqIsDrm || /cenc/i.test(url));
-    const isMaster = Boolean(reqIsMaster);
     const frameOrigin = documentUrl || initiator || tab?.url || "";
     let resolvedOrigin = reqOrigin || "";
     if (!resolvedOrigin && frameOrigin) {
       try { resolvedOrigin = new URL(frameOrigin).origin; } catch { resolvedOrigin = ""; }
     }
     const resolvedUa = reqUa || (typeof navigator !== "undefined" ? navigator.userAgent : "") || "";
+    const cleanPageTitle = (tab?.title || "").trim();
 
-    const prev = prevIdx >= 0 ? existing[prevIdx] : null;
-    const mergedEntry = {
+    const incoming = {
       base_key: baseKey,
       stream_url: url,
-      url: tab?.url || prev?.url || frameOrigin,
-      title: (isAd ? "[PROMO] " : "") + (tab?.title || prev?.title?.replace(/^\[PROMO\]\s*/, "") || ""),
-      referer: frameOrigin || prev?.referer || "",
-      origin: resolvedOrigin || prev?.origin || "",
-      userAgent: resolvedUa || prev?.userAgent || "",
+      url: tab?.url || frameOrigin,
+      page_title: cleanPageTitle,
+      title: (isAd ? "[PROMO] " : "") + cleanPageTitle,
+      referer: frameOrigin || "",
+      origin: resolvedOrigin || "",
+      userAgent: resolvedUa || "",
       is_promo: isAd,
-      is_ad: isAd || Boolean(prev?.is_ad),
-      is_drm: isDrm || Boolean(prev?.is_drm),
-      is_master: isMaster || Boolean(prev?.is_master),
-      quality: reqQuality || prev?.quality || "",
-      duration_sec: Math.max(Number(reqDurationSec) || 0, Number(prev?.duration_sec) || 0),
-      duration_text: reqDurationText || prev?.duration_text || "",
-      detected_by: reason || prev?.detected_by || "",
+      is_ad: isAd,
+      is_drm: isDrm,
+      is_master: isMaster,
+      quality: reqQuality || "",
+      duration_sec: durSec,
+      duration_text: reqDurationText || "",
+      detected_by: reason || "",
       detected_at: new Date().toLocaleTimeString(),
     };
 
-    // Skip storage update if base URL existed and no meaningful metadata changed
+    const inDomain = getStreamDomain(url);
+    const inKind = getStreamKind(incoming);
+    const suppressedByMaster =
+      !isMaster &&
+      inKind === "HLS" &&
+      Boolean(inDomain) &&
+      existing.some((it) => getStreamDomain(it.stream_url) === inDomain && isMasterStream(it));
+
+    const prevSameBase = existing.find((it) => (it.base_key || getBaseUrlKey(it.stream_url)) === baseKey);
     if (
-      prev &&
-      prev.stream_url === mergedEntry.stream_url &&
-      prev.is_master === mergedEntry.is_master &&
-      prev.quality === mergedEntry.quality &&
-      prev.duration_sec === mergedEntry.duration_sec &&
-      prev.is_drm === mergedEntry.is_drm &&
-      prev.is_ad === mergedEntry.is_ad
+      prevSameBase &&
+      prevSameBase.stream_url === incoming.stream_url &&
+      prevSameBase.referer === incoming.referer &&
+      prevSameBase.origin === incoming.origin &&
+      prevSameBase.userAgent === incoming.userAgent &&
+      prevSameBase.page_title === incoming.page_title &&
+      prevSameBase.is_master === incoming.is_master &&
+      prevSameBase.quality === incoming.quality &&
+      prevSameBase.duration_sec === incoming.duration_sec &&
+      prevSameBase.is_drm === incoming.is_drm &&
+      prevSameBase.is_ad === incoming.is_ad
     ) {
       return;
     }
 
-    const nextList = prevIdx >= 0
-      ? existing.map((it, idx) => (idx === prevIdx ? mergedEntry : it))
-      : [mergedEntry, ...existing];
-
-    const sorted = sortStreams(nextList).slice(0, 30);
+    const consolidated = consolidateStreamList([...existing, incoming]);
+    const sorted = sortStreams(consolidated).slice(0, 30);
     await setTabStreams(tabId, sorted);
 
+    const activeEntry = sorted.find(
+      (it) =>
+        (it.base_key || getBaseUrlKey(it.stream_url)) === baseKey ||
+        (inDomain && getStreamDomain(it.stream_url) === inDomain && isMasterStream(it))
+    ) || incoming;
+
     const cfg = await chrome.storage.local.get({ autoSend: false });
-    if (cfg.autoSend && !mergedEntry.is_ad) {
+    if (cfg.autoSend && !activeEntry.is_ad && !suppressedByMaster) {
       const payload = await buildPayloadForTab(
-        tab || { url: mergedEntry.url, title: mergedEntry.title },
-        mergedEntry.stream_url,
-        mergedEntry
+        tab || { url: activeEntry.url, title: activeEntry.page_title },
+        activeEntry.stream_url,
+        activeEntry
       );
       await sendToBridge(payload).catch(() => {});
     }
@@ -250,7 +364,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   (async () => {
     if (msg?.type === "GET_TAB_STREAMS") {
-      const streams = sortStreams(await getTabStreams(msg.tabId));
+      const streams = sortStreams(consolidateStreamList(await getTabStreams(msg.tabId)));
       const cfg = await chrome.storage.local.get({ autoSend: false, hideAds: false });
       sendResponse({
         ok: true,

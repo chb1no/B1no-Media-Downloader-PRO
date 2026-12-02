@@ -42,3 +42,5 @@ class DownloadTask:
     user_agent: str = ""
     cookies: str = ""
     detected_by: str = ""
+    page_title: str = ""
+    output_filename: str = ""

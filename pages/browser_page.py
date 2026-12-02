@@ -31,6 +31,7 @@ from qfluentwidgets import (
 )
 
 from app.task_manager import TaskManager
+from core.engines.ytdlp_engine import sanitize_page_title
 from core.models import DownloadTask
 from database.db_manager import DatabaseManager
 from ui.theme import CYAN, FONT_UI, GREEN, MUTED, ORANGE, RED, TEXT
@@ -64,6 +65,17 @@ def _canonical_stream_key(raw_url: str) -> str:
         return base
     except Exception:
         return s.split("?", 1)[0].split("#", 1)[0]
+
+
+def _playlist_path_key(raw_url: str) -> str:
+    """Return normalized URL path to detect duplicate playlists across different CDN tokens/hosts."""
+    s = (raw_url or "").strip()
+    if not s:
+        return ""
+    try:
+        return (urlparse(s).path or "").lower().rstrip("/")
+    except Exception:
+        return ""
 
 
 def _resolve_base_dir() -> Path:
@@ -179,10 +191,17 @@ def _make_handler(signals: _BridgeSignals):
             except (TypeError, ValueError):
                 duration_sec = 0
 
+            raw_title = str(data.get("title") or "").strip()
+            raw_page_title = str(data.get("page_title") or "").strip()
+            clean_title = sanitize_page_title(raw_page_title or raw_title)
+            output_filename = f"{clean_title}.mp4" if clean_title else ""
+
             payload = {
                 "url": url,
                 "stream_url": stream_url,
-                "title": str(data.get("title") or "").strip(),
+                "title": clean_title or raw_title,
+                "page_title": raw_page_title,
+                "output_filename": output_filename,
                 "cookies": str(data.get("cookies") or "").strip(),
                 "referer": str(data.get("referer") or "").strip(),
                 "origin": str(data.get("origin") or "").strip(),
@@ -674,13 +693,22 @@ class BrowserPage(QWidget):
                 return
 
             dedup_key = _canonical_stream_key(target_url)
-            existing_idx = next(
-                (
-                    i for i, it in enumerate(self.captured_items)
-                    if _canonical_stream_key(it.get("stream_url") or it.get("url") or "") == dedup_key
-                ),
-                None,
-            )
+            path_key = _playlist_path_key(target_url)
+            incoming_dur = int(payload.get("duration_sec") or 0)
+            incoming_master = bool(payload.get("is_master"))
+
+            existing_idx = None
+            for i, it in enumerate(self.captured_items):
+                it_url = it.get("stream_url") or it.get("url") or ""
+                if _canonical_stream_key(it_url) == dedup_key:
+                    existing_idx = i
+                    break
+                if path_key and _playlist_path_key(it_url) == path_key:
+                    same_dur = incoming_dur > 0 and int(it.get("duration_sec") or 0) == incoming_dur
+                    both_master = incoming_master and bool(it.get("is_master"))
+                    if same_dur or both_master:
+                        existing_idx = i
+                        break
 
             if existing_idx is not None:
                 prev = self.captured_items.pop(existing_idx)
@@ -760,7 +788,13 @@ class BrowserPage(QWidget):
             return
         save_dir = self.db.get_setting("save_dir", str(Path.home() / "Downloads"))
         fmt = self.fmt_combo.currentText()
-        title = (item.get("title") or "").strip() or target_url
+        page_title = (item.get("page_title") or "").strip()
+        output_filename = (item.get("output_filename") or "").strip()
+        if not output_filename:
+            clean_name = sanitize_page_title(page_title or item.get("title") or "")
+            if clean_name:
+                output_filename = f"{clean_name}.mp4"
+        title = sanitize_page_title(page_title or item.get("title") or "") or (item.get("title") or "").strip() or target_url
 
         task = DownloadTask(
             url=target_url,
@@ -772,6 +806,8 @@ class BrowserPage(QWidget):
             user_agent=(item.get("user_agent") or item.get("userAgent") or "").strip(),
             cookies=(item.get("cookies") or "").strip(),
             detected_by=(item.get("detected_by") or "").strip(),
+            page_title=page_title,
+            output_filename=output_filename,
         )
         self.task_manager.start_download(task)
         self.status_lbl.setText(f"'{title[:40]}' татаж эхэллээ [{fmt}] — 'Татаж байгаа' цэснээс харна уу")
