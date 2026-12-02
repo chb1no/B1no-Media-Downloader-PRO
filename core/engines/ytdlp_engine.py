@@ -10,6 +10,7 @@ from typing import Callable, Optional
 import yt_dlp
 from core.engines.base_engine import BaseDownloadEngine
 from core.models import DownloadTask, DownloadStatus
+from core.nexonic_profiles import NexonicProfileManager
 
 LOG_DIR = Path(__file__).resolve().parents[2] / "logs"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -80,7 +81,7 @@ def _find_ffmpeg_path() -> Optional[str]:
     return shutil.which("ffmpeg")
 
 
-def _normalize_stream_url(url: str) -> tuple[str, dict]:
+def _normalize_stream_url(url: str, detected_by: str = "") -> tuple[str, dict]:
     clean_url = url.strip()
     parsed = urlparse(clean_url)
     host = (parsed.netloc or "").lower()
@@ -91,8 +92,17 @@ def _normalize_stream_url(url: str) -> tuple[str, dict]:
         extra_headers["Referer"] = f"{parsed.scheme or 'https'}://{host}/"
         extra_headers["Origin"] = f"{parsed.scheme or 'https'}://{host}"
 
-    if (path.endswith(".txt") or "/hls/" in path) and "#ext=" not in clean_url.lower():
-        clean_url = f"{clean_url}#ext=.m3u8"
+    is_dash = NexonicProfileManager.is_dash_stream(clean_url, detected_by)
+    if is_dash:
+        if ".mpd" not in path and "#ext=" not in clean_url.lower():
+            base_part = clean_url.split("#", 1)[0]
+            clean_url = f"{base_part}#ext=.mpd"
+        return clean_url, extra_headers
+
+    is_hls = NexonicProfileManager.is_hls_stream(clean_url, detected_by)
+    if (is_hls or path.endswith(".txt") or "/hls/" in path) and "#ext=" not in clean_url.lower():
+        base_part = clean_url.split("#", 1)[0]
+        clean_url = f"{base_part}#ext=.m3u8"
 
     return clean_url, extra_headers
 
@@ -142,7 +152,18 @@ class YtDlpEngine(BaseDownloadEngine):
         self.ffmpeg_path = _find_ffmpeg_path()
         self.has_ffmpeg = self.ffmpeg_path is not None
 
-    def _base_opts(self, strategy_idx: int = 0, use_cookies: bool = False, extra_headers: Optional[dict] = None) -> dict:
+    def _base_opts(
+        self,
+        strategy_idx: int = 0,
+        use_cookies: bool = False,
+        extra_headers: Optional[dict] = None,
+        url: str = "",
+        referer: str = "",
+        cookies: str = "",
+        detected_by: str = "",
+        origin: str = "",
+        user_agent: str = "",
+    ) -> dict:
         headers = {
             "User-Agent": self.USER_AGENT,
             "Accept": "*/*",
@@ -160,11 +181,21 @@ class YtDlpEngine(BaseDownloadEngine):
             "nocheckcertificate": True,
             "geo_bypass": True,
             "socket_timeout": 20,
-            "retries": 5,
-            "fragment_retries": 5,
-            "concurrent_fragment_downloads": 1,  # Thread мөргөлдөөн болон UI гацахаас сэргийлнэ
+            "retries": 10,
+            "fragment_retries": 10,
+            "concurrent_fragment_downloads": 1,
             "http_headers": headers,
         }
+        if url:
+            NexonicProfileManager.apply_to_opts(
+                opts,
+                url=url,
+                referer=referer,
+                cookies=cookies,
+                detected_by=detected_by,
+                origin=origin,
+                user_agent=user_agent,
+            )
         if self.ffmpeg_path:
             opts["ffmpeg_location"] = str(Path(self.ffmpeg_path).parent)
         if self.rate_limit_bytes:
@@ -201,7 +232,12 @@ class YtDlpEngine(BaseDownloadEngine):
         for idx, use_cookie in attempts:
             if use_cookie and not self.browser_for_cookies:
                 continue
-            opts = self._base_opts(strategy_idx=idx, use_cookies=use_cookie, extra_headers=extra_headers)
+            opts = self._base_opts(
+                strategy_idx=idx,
+                use_cookies=use_cookie,
+                extra_headers=extra_headers,
+                url=target_url,
+            )
             opts["skip_download"] = True
             try:
                 with yt_dlp.YoutubeDL(opts) as ydl:
@@ -236,13 +272,74 @@ class YtDlpEngine(BaseDownloadEngine):
 
         return {"ok": False, "error": last_error or "URL шинжлэхэд алдаа гарлаа."}
 
+    def _build_download_opts(
+        self,
+        task: DownloadTask,
+        target_url: str,
+        outtmpl_str: str,
+        hook: Callable[[dict], None],
+        strategy_idx: int,
+        use_cookie: bool,
+        extra_headers: Optional[dict],
+    ) -> dict:
+        detected_by = getattr(task, "detected_by", "") or ""
+        referer = getattr(task, "referer", "") or ""
+        origin = getattr(task, "origin", "") or ""
+        user_agent = getattr(task, "user_agent", "") or ""
+        cookies = getattr(task, "cookies", "") or ""
+        is_dash = NexonicProfileManager.is_dash_stream(target_url, detected_by)
+        is_hls = NexonicProfileManager.is_hls_stream(target_url, detected_by)
+
+        opts = self._base_opts(
+            strategy_idx=strategy_idx,
+            use_cookies=use_cookie,
+            extra_headers=extra_headers,
+            url=target_url,
+            referer=referer,
+            cookies=cookies,
+            detected_by=detected_by,
+            origin=origin,
+            user_agent=user_agent,
+        )
+        opts["format"] = self._build_format_string(task.format_code)
+        opts["outtmpl"] = outtmpl_str
+        opts["progress_hooks"] = [hook]
+        opts["continuedl"] = True
+
+        if task.format_code in ("MP3", "MP3 HQ"):
+            if self.has_ffmpeg:
+                bitrate = "320" if task.format_code == "MP3 HQ" else "192"
+                opts["postprocessors"] = [
+                    {
+                        "key": "FFmpegExtractAudio",
+                        "preferredcodec": "mp3",
+                        "preferredquality": bitrate,
+                    }
+                ]
+        else:
+            opts["merge_output_format"] = "mp4"
+            if is_hls:
+                # Ensure .txt and extensionless HLS manifests write as .mp4 rather than .txt
+                if outtmpl_str.endswith(".%(ext)s"):
+                    opts["outtmpl"] = outtmpl_str[:-7] + ".mp4"
+                if self.has_ffmpeg:
+                    opts.setdefault("postprocessors", []).append(
+                        {"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"}
+                    )
+            elif is_dash and self.has_ffmpeg:
+                opts.setdefault("postprocessors", []).append(
+                    {"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"}
+                )
+        return opts
+
     def download(
         self,
         task: DownloadTask,
         progress_cb: Callable[[DownloadTask], None],
         get_control_state: Callable[[], str],
     ) -> DownloadTask:
-        target_url, extra_headers = _normalize_stream_url(task.url)
+        detected_by = getattr(task, "detected_by", "") or ""
+        target_url, extra_headers = _normalize_stream_url(task.url, detected_by=detected_by)
         logger.info(f"=== DOWNLOAD START [{task.task_id}] format={task.format_code} url={target_url} ===")
         save_dir = Path(task.save_dir or (Path.home() / "Downloads"))
         save_dir.mkdir(parents=True, exist_ok=True)
@@ -303,24 +400,15 @@ class YtDlpEngine(BaseDownloadEngine):
             if use_cookie and not self.browser_for_cookies:
                 continue
 
-            opts = self._base_opts(strategy_idx=idx, use_cookies=use_cookie, extra_headers=extra_headers)
-            opts["format"] = self._build_format_string(task.format_code)
-            opts["outtmpl"] = outtmpl_str
-            opts["progress_hooks"] = [hook]
-            opts["continuedl"] = True
-
-            if self.has_ffmpeg:
-                if task.format_code in ("MP3", "MP3 HQ"):
-                    bitrate = "320" if task.format_code == "MP3 HQ" else "192"
-                    opts["postprocessors"] = [
-                        {
-                            "key": "FFmpegExtractAudio",
-                            "preferredcodec": "mp3",
-                            "preferredquality": bitrate,
-                        }
-                    ]
-                else:
-                    opts["merge_output_format"] = "mp4"
+            opts = self._build_download_opts(
+                task=task,
+                target_url=target_url,
+                outtmpl_str=outtmpl_str,
+                hook=hook,
+                strategy_idx=idx,
+                use_cookie=use_cookie,
+                extra_headers=extra_headers,
+            )
 
             try:
                 task.status = DownloadStatus.DOWNLOADING
@@ -336,6 +424,8 @@ class YtDlpEngine(BaseDownloadEngine):
                             final_path = str(Path(final_path).with_suffix(".mp3"))
                         elif Path(final_path).with_suffix(".mp4").exists():
                             final_path = str(Path(final_path).with_suffix(".mp4"))
+                        elif task.format_code not in ("MP3", "MP3 HQ") and opts.get("outtmpl", "").endswith(".mp4"):
+                            final_path = opts["outtmpl"]
                         task.file_path = final_path
                         if Path(final_path).stem:
                             task.title = Path(final_path).stem

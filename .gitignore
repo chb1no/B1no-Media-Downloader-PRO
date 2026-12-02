@@ -1,12 +1,41 @@
 ﻿__pycache__/
-*.pyc
-main.build/
-main.dist/
-main.onefile-build/
+*.py[cod]
 dist/
 build/
+*.build/
+*.dist/
+*.onefile-build/
 logs/
-data/
 *.log
+database/*.db
+database/*.sqlite*
+.venv/
+venv/
+.vscode/
+
+# Large binaries & local runtime data
+bin/*.exe
+dist/
+data/*.db
+logs/
+nuitka-crash-report.xml
+
+# Ignore large binaries, builds & runtime files
+bin/*.exe
+dist/
+build/
 *.exe
-*.zip
+*.msi
+data/*.db
+logs/
+nuitka-crash-report.xml
+
+# Ignore large binaries, builds & runtime files
+bin/*.exe
+dist/
+build/
+*.exe
+*.msi
+data/*.db
+logs/
+nuitka-crash-report.xml

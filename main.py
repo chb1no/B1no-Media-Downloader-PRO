@@ -15,27 +15,12 @@ else:
 logs_dir = os.path.join(base_dir, "logs")
 os.makedirs(logs_dir, exist_ok=True)
 
-_webengine_proc = os.path.join(os.path.dirname(os.path.abspath(__file__)), "QtWebEngineProcess.exe")
-if os.path.exists(_webengine_proc):
-    os.environ["QTWEBENGINEPROCESS_PATH"] = _webengine_proc
-
-_chromium_log = os.path.join(base_dir, "logs", "chromium_engine.log")
-_chromium_flags = (
-    "--no-sandbox --disable-gpu-sandbox --disable-gpu --disable-software-rasterizer "
-    "--disable-dev-shm-usage --no-zygote "
-    "--disable-features=RendererCodeIntegrity,IsolateOrigins,site-per-process "
-    "--js-flags=--jitless "
-    "--enable-logging --log-file=" + _chromium_log
-)
 _runtime_log_fp = None
-
 if IS_COMPILED:
     _exe_runtime_log = os.path.join(base_dir, "logs", "exe_runtime.log")
     _runtime_log_fp = open(_exe_runtime_log, "a", encoding="utf-8", buffering=1)
     sys.stderr = _runtime_log_fp
     faulthandler.enable(file=_runtime_log_fp, all_threads=True)
-
-os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = _chromium_flags
 
 _debug_log = os.path.join(base_dir, "logs", "b1no_debug.log")
 _log_handlers: list[logging.Handler] = [
@@ -63,38 +48,34 @@ def _handle_uncaught_exception(exc_type, exc_value, exc_traceback):
 
 sys.excepthook = _handle_uncaught_exception
 
-_web_profile_dir = os.path.join(base_dir, "data", "web_profile")
-os.makedirs(_web_profile_dir, exist_ok=True)
-sys.argv.extend([
-    "--no-sandbox",
-    f"--user-data-dir={_web_profile_dir}",
-    "--ignore-certificate-errors",
-])
-
 # Програм хаанаас ч ажилласан хажуу дахь bin/ хавтсыг (ffmpeg.exe, deno.exe) таниулах
 APP_DIR = Path(base_dir)
 BIN_DIR = APP_DIR / "bin"
 if BIN_DIR.exists():
     os.environ["PATH"] = str(BIN_DIR) + os.pathsep + os.environ.get("PATH", "")
 
-from PySide6.QtCore import QCoreApplication, Qt
 from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QFontDatabase, QFont
-
-QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
-
 from ui.main_window import MainWindow
+from ui.theme import load_app_icon, resolve_asset_path
 
 if __name__ == "__main__":
     app_logger.info(
-        "Starting B1no Media Downloader PRO (compiled=%s, base_dir=%s, flags=%s)",
+        "Starting B1no Media Downloader PRO (compiled=%s, base_dir=%s)",
         IS_COMPILED,
         base_dir,
-        os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS"),
     )
-    app = QApplication(sys.argv)
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("B1no.MediaDownloader.PRO.1.1")
+        except Exception:
+            pass
 
-    fonts_dir = APP_DIR / "assets" / "fonts"
+    app = QApplication(sys.argv)
+    app.setWindowIcon(load_app_icon())
+
+    fonts_dir = resolve_asset_path(os.path.join("assets", "fonts"))
     for font_file in ["Inter_24pt-Regular.ttf", "Rajdhani-Bold.ttf", "Orbitron-Bold.ttf"]:
         p = fonts_dir / font_file
         if p.exists():

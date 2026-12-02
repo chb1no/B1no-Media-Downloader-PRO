@@ -23,8 +23,8 @@ from ui.theme import (
     TEXT,
     apply_fluent_theme,
     apply_window_backdrop,
-    create_app_icon,
     create_pro_badge_icon,
+    load_app_icon,
 )
 
 
@@ -112,7 +112,7 @@ class MainWindow(FluentWindow):
         super().__init__()
 
         self.setWindowTitle("B1no Media Downloader")
-        self.setWindowIcon(create_app_icon())
+        self.setWindowIcon(load_app_icon())
         self.resize(1380, 880)
         self.setMinimumSize(1240, 780)
 

@@ -37,3 +37,8 @@ class DownloadTask:
     downloaded_bytes: int = 0
     error_message: str = ""
     created_at: str = field(default_factory=lambda: datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+    referer: str = ""
+    origin: str = ""
+    user_agent: str = ""
+    cookies: str = ""
+    detected_by: str = ""

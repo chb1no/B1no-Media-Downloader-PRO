@@ -1,4 +1,6 @@
+import os
 import sys
+from pathlib import Path
 from PySide6.QtCore import Qt, QRectF, QByteArray
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
@@ -83,9 +85,36 @@ def create_svg_icon(svg_markup: str, sizes: tuple[int, ...] = (16, 20, 24, 32, 4
     return icon
 
 
+def resolve_asset_path(rel_path: str) -> Path:
+    """Resolve asset path across source runs, PyInstaller (_MEIPASS), and Nuitka builds."""
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / rel_path)
+    candidates.append(Path(__file__).resolve().parents[1] / rel_path)
+    if getattr(sys, "frozen", False) or ("__compiled__" in globals()):
+        candidates.append(Path(os.path.abspath(sys.argv[0])).parent / rel_path)
+        candidates.append(Path(sys.executable).resolve().parent / rel_path)
+
+    for p in candidates:
+        if p.exists():
+            return p
+    return candidates[0]
+
+
 def create_app_icon() -> QIcon:
     """Return the vector Fluent 2 application icon."""
     return create_svg_icon(APP_LOGO_SVG)
+
+
+def load_app_icon() -> QIcon:
+    """Load assets/app_icon.ico if present, falling back to vector SVG icon."""
+    ico_path = resolve_asset_path(os.path.join("assets", "app_icon.ico"))
+    if ico_path.exists():
+        icon = QIcon(str(ico_path))
+        if not icon.isNull():
+            return icon
+    return create_app_icon()
 
 
 def create_pro_badge_icon() -> QIcon:

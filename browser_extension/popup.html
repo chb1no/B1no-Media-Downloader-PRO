@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="mn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>B1no Media Companion</title>
+  <style>
+    :root {
+      --bg: #17191e;
+      --card: #242832;
+      --card-soft: #2c313d;
+      --border: #333947;
+      --accent: #0078d4;
+      --cyan: #4cc2ff;
+      --green: #34d399;
+      --orange: #fbbf24;
+      --red: #f87171;
+      --text: #f5f7fa;
+      --muted: #9ca3af;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      width: 400px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", system-ui, sans-serif;
+      font-size: 13px;
+      padding: 12px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 10px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 700;
+      font-size: 14px;
+    }
+    .badge {
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      border: 1px solid var(--border);
+      background: var(--card-soft);
+      color: var(--muted);
+    }
+    .badge.ok {
+      color: var(--green);
+      background: rgba(52, 211, 153, 0.12);
+      border-color: rgba(52, 211, 153, 0.35);
+    }
+    .badge.err {
+      color: var(--red);
+      background: rgba(248, 113, 113, 0.12);
+      border-color: rgba(248, 113, 113, 0.35);
+    }
+    .tab-title {
+      font-weight: 600;
+      font-size: 13px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-bottom: 3px;
+    }
+    .tab-url {
+      color: var(--muted);
+      font-size: 11px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-bottom: 10px;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    button {
+      border: none;
+      border-radius: 7px;
+      padding: 7px 12px;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      color: var(--text);
+      background: var(--card-soft);
+      border: 1px solid var(--border);
+    }
+    button:hover { border-color: var(--cyan); }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+    button.primary:hover { background: #106ebe; }
+    .toggle {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--muted);
+      cursor: pointer;
+      user-select: none;
+    }
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--cyan);
+    }
+    .section-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .stream-list {
+      max-height: 240px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .stream-item {
+      background: var(--card-soft);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .stream-item.is-master {
+      border-color: rgba(52, 211, 153, 0.45);
+      background: rgba(52, 211, 153, 0.08);
+    }
+    .stream-item.is-ad {
+      opacity: 0.58;
+    }
+    .stream-info {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .stream-tag {
+      display: inline-block;
+      width: fit-content;
+      padding: 2px 7px;
+      border-radius: 5px;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.3px;
+      border: 1px solid var(--border);
+      color: var(--cyan);
+      background: rgba(76, 194, 255, 0.12);
+    }
+    .stream-tag.master {
+      color: var(--green);
+      background: rgba(52, 211, 153, 0.16);
+      border-color: rgba(52, 211, 153, 0.45);
+    }
+    .stream-tag.ad {
+      color: var(--muted);
+      background: rgba(156, 163, 175, 0.12);
+      border-color: rgba(156, 163, 175, 0.3);
+    }
+    .stream-tag.drm {
+      color: var(--red);
+      background: rgba(248, 113, 113, 0.15);
+      border-color: rgba(248, 113, 113, 0.45);
+    }
+    .stream-url {
+      font-size: 11px;
+      color: var(--text);
+      word-break: break-all;
+      line-height: 1.3;
+    }
+    .empty {
+      text-align: center;
+      color: var(--muted);
+      font-size: 12px;
+      padding: 16px 8px;
+    }
+    .status {
+      font-size: 11px;
+      color: var(--green);
+      min-height: 16px;
+      margin-top: 4px;
+    }
+    .status.err { color: var(--red); }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="brand">
+      <svg width="20" height="20" viewBox="0 0 64 64" fill="none">
+        <rect x="4" y="4" width="56" height="56" rx="14" fill="#0078D4"/>
+        <path d="M32 16V39M32 39L22.5 29.5M32 39L41.5 29.5" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M19 46.5H45" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
+      </svg>
+      <span>B1no Media Companion</span>
+    </div>
+    <span id="bridgeBadge" class="badge">Checking...</span>
+  </div>
+
+  <div class="card">
+    <div id="tabTitle" class="tab-title">Loading active tab...</div>
+    <div id="tabUrl" class="tab-url">—</div>
+    <div class="row">
+      <button id="btnSendPage" class="primary">Send Page to B1no</button>
+      <label class="toggle">
+        <input id="chkAutoSend" type="checkbox" />
+        <span>Auto-send</span>
+      </label>
+    </div>
+    <div id="statusMsg" class="status"></div>
+  </div>
+
+  <div class="card" style="margin-bottom: 0;">
+    <div class="section-head">
+      <span id="streamsHeader">DETECTED STREAMS (0)</span>
+      <div class="section-actions">
+        <label class="toggle">
+          <input id="chkHideAds" type="checkbox" />
+          <span>Hide Ads</span>
+        </label>
+        <button id="btnClear" style="padding: 3px 8px; font-size: 11px;">Clear</button>
+      </div>
+    </div>
+    <div id="streamList" class="stream-list">
+      <div class="empty">Play a video on this page to detect .m3u8, .mpd, or .mp4 streams.</div>
+    </div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

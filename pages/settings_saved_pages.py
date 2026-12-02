@@ -1,6 +1,6 @@
 from pathlib import Path
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QColor, QGuiApplication, QPalette
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFileDialog
 from qfluentwidgets import (
     BodyLabel,
@@ -86,6 +86,7 @@ class SettingsPage(QWidget):
         self.conc_spin = SpinBox()
         self.conc_spin.setRange(1, 5)
         self.conc_spin.setFixedSize(220, 38)
+        self._style_spin_box(self.conc_spin)
         r2.addWidget(self._mk_label("Нэг зэрэг татах урсгал (1–5):"))
         r2.addWidget(self.conc_spin)
         r2.addStretch()
@@ -99,6 +100,7 @@ class SettingsPage(QWidget):
         self.speed_spin.setSingleStep(500)
         self.speed_spin.setSuffix("  KB/s")
         self.speed_spin.setFixedSize(220, 38)
+        self._style_spin_box(self.speed_spin)
         r3.addWidget(self._mk_label("Хурдны хязгаар (0 = Хязгааргүй):"))
         r3.addWidget(self.speed_spin)
         r3.addStretch()
@@ -138,6 +140,25 @@ class SettingsPage(QWidget):
         bl.addWidget(btn_save)
 
         root.addWidget(body, 1)
+
+    def _style_spin_box(self, spin: SpinBox):
+        """Force crisp high-contrast white text on SpinBox and its inner QLineEdit."""
+        spin.setStyleSheet(
+            spin.styleSheet()
+            + "\nSpinBox, SpinBox QLineEdit { color: #FFFFFF; font-weight: 600; }"
+        )
+        pal = spin.palette()
+        white = QColor("#FFFFFF")
+        pal.setColor(QPalette.ColorRole.Text, white)
+        pal.setColor(QPalette.ColorRole.WindowText, white)
+        pal.setColor(QPalette.ColorRole.ButtonText, white)
+        spin.setPalette(pal)
+        le = spin.lineEdit()
+        if le is not None:
+            le_pal = le.palette()
+            le_pal.setColor(QPalette.ColorRole.Text, white)
+            le.setPalette(le_pal)
+            le.setStyleSheet("color: #FFFFFF; font-weight: 600; background: transparent;")
 
     def _browse_dir(self):
         folder = QFileDialog.getExistingDirectory(self, "Хадгалах хавтас сонгох", self.dir_input.text())

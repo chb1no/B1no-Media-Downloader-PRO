@@ -119,7 +119,7 @@ class AboutPage(QWidget):
         items = [
             (FIF.APPLICATION, "UI Framework", "PySide6 + QFluentWidgets (Fluent 2)"),
             (FIF.CLOUD_DOWNLOAD, "Download Engine", "yt-dlp + FFmpeg / Deno Runtime"),
-            (FIF.GLOBE, "Built-in Sniffer", "Qt WebEngine + HLS / Stream Interceptor"),
+            (FIF.GLOBE, "Browser Companion", "Chrome/Edge Extension + HTTP Bridge (127.0.0.1:17890)"),
             (FIF.HISTORY, "Local Storage", "SQLite Database (History, Queue, Settings)"),
         ]
         for idx, (ico, label, val) in enumerate(items):
