@@ -44,3 +44,4 @@ class DownloadTask:
     detected_by: str = ""
     page_title: str = ""
     output_filename: str = ""
+    premiere_h264: bool = False

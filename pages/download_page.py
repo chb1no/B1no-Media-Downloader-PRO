@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
 from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
+    CheckBox,
     ComboBox,
     FluentIcon as FIF,
     IconWidget,
@@ -46,34 +47,28 @@ class FormatCard(QPushButton):
         self.format_key = title
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedHeight(82)
+        self.setFixedHeight(70)
 
         l = QVBoxLayout(self)
-        l.setContentsMargins(10, 8, 10, 8)
-        l.setSpacing(3)
+        l.setContentsMargins(8, 6, 8, 6)
+        l.setSpacing(2)
         l.setAlignment(Qt.AlignCenter)
 
-        ico = IconWidget(icon, self)
-        ico.setFixedSize(18, 18)
-        ico.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.ico = IconWidget(icon, self)
+        self.ico.setFixedSize(17, 17)
+        self.ico.setAttribute(Qt.WA_TransparentForMouseEvents, True)
 
-        t_lbl = QLabel(title, self)
-        t_lbl.setAlignment(Qt.AlignCenter)
-        t_lbl.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        t_lbl.setStyleSheet(
-            f"color:{TEXT};font-family:'{FONT_UI}';font-size:14px;font-weight:700;background:transparent;border:none;"
-        )
+        self.t_lbl = QLabel(title, self)
+        self.t_lbl.setAlignment(Qt.AlignCenter)
+        self.t_lbl.setAttribute(Qt.WA_TransparentForMouseEvents, True)
 
-        s_lbl = QLabel(sub, self)
-        s_lbl.setAlignment(Qt.AlignCenter)
-        s_lbl.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        s_lbl.setStyleSheet(
-            f"color:{MUTED};font-family:'{FONT_UI}';font-size:11px;font-weight:600;background:transparent;border:none;"
-        )
+        self.s_lbl = QLabel(sub, self)
+        self.s_lbl.setAlignment(Qt.AlignCenter)
+        self.s_lbl.setAttribute(Qt.WA_TransparentForMouseEvents, True)
 
-        l.addWidget(ico, 0, Qt.AlignCenter)
-        l.addWidget(t_lbl)
-        l.addWidget(s_lbl)
+        l.addWidget(self.ico, 0, Qt.AlignCenter)
+        l.addWidget(self.t_lbl)
+        l.addWidget(self.s_lbl)
 
         self.setStyleSheet(f"""
             QPushButton {{
@@ -89,7 +84,30 @@ class FormatCard(QPushButton):
                 background: rgba(0, 120, 212, 52);
                 border: 1.5px solid {CYAN};
             }}
+            QPushButton:disabled {{
+                background: rgba(255, 255, 255, 3);
+                border: 1px solid rgba(255, 255, 255, 8);
+            }}
         """)
+        self._refresh_text_style()
+
+    def _refresh_text_style(self):
+        enabled = self.isEnabled()
+        t_color = TEXT if enabled else "rgba(255, 255, 255, 72)"
+        s_color = MUTED if enabled else "rgba(255, 255, 255, 48)"
+        self.t_lbl.setStyleSheet(
+            f"color:{t_color};font-family:'{FONT_UI}';font-size:13px;font-weight:700;background:transparent;border:none;"
+        )
+        self.s_lbl.setStyleSheet(
+            f"color:{s_color};font-family:'{FONT_UI}';font-size:11px;font-weight:600;background:transparent;border:none;"
+        )
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        from PySide6.QtCore import QEvent
+        if event.type() == QEvent.EnabledChange:
+            self.setCursor(Qt.PointingHandCursor if self.isEnabled() else Qt.ArrowCursor)
+            self._refresh_text_style()
 
 
 class DownloadPage(QWidget):
@@ -146,7 +164,7 @@ class DownloadPage(QWidget):
         url_row = QHBoxLayout()
         url_row.setSpacing(10)
         self.url_input = LineEdit()
-        self.url_input.setPlaceholderText("Paste YouTube, TikTok, Facebook, Instagram, Twitter/X URL...")
+        self.url_input.setPlaceholderText("Paste YouTube or Video URL...")
         self.url_input.setClearButtonEnabled(True)
         self.url_input.setFixedHeight(40)
 
@@ -207,15 +225,27 @@ class DownloadPage(QWidget):
         fl = QVBoxLayout(fmt)
         fl.setContentsMargins(20, 16, 20, 16)
         fl.setSpacing(12)
-        fl.addWidget(self.label("FORMAT SELECTOR"))
+
+        fmt_hdr = QHBoxLayout()
+        fmt_hdr.addWidget(self.label("FORMAT SELECTOR"))
+        fmt_hdr.addStretch()
+        self.chk_premiere_h264 = CheckBox("Стандарт H.264 (MP4)")
+        self.chk_premiere_h264.setToolTip(
+            "AV1/VP9/HEVC биш бүх монтаж болон тоглуулагчид гацахгүй H.264 + AAC MP4 болгож татах/хөрвүүлнэ (нягтралыг унагахгүй)."
+        )
+        fmt_hdr.addWidget(self.chk_premiere_h264)
+        fl.addLayout(fmt_hdr)
 
         grid = QGridLayout()
         grid.setSpacing(10)
         self.format_group = QButtonGroup(self)
         self.format_group.setExclusive(True)
+        self.format_buttons: dict[str, FormatCard] = {}
 
         formats = [
             ("BEST", "Max MP4", FIF.CERTIFICATE),
+            ("2160p", "4K", FIF.VIDEO),
+            ("1440p", "2K", FIF.VIDEO),
             ("1080p", "Full HD", FIF.VIDEO),
             ("720p", "HD", FIF.VIDEO),
             ("480p", "SD", FIF.VIDEO),
@@ -227,9 +257,11 @@ class DownloadPage(QWidget):
             fc = FormatCard(title, sub, icon)
             if title == "BEST":
                 fc.setChecked(True)
+            self.format_buttons[title] = fc
             self.format_group.addButton(fc)
-            grid.addWidget(fc, i // 4, i % 4)
+            grid.addWidget(fc, i // 5, i % 5)
         fl.addLayout(grid)
+        self._apply_available_heights(None)
         center.addWidget(fmt)
 
         # 4. SAVE FOLDER
@@ -358,6 +390,7 @@ class DownloadPage(QWidget):
         self.btn_pause.clicked.connect(self._on_pause_resume_clicked)
         self.btn_cancel.clicked.connect(self._on_cancel_clicked)
         self.cookie_combo.currentTextChanged.connect(self._on_cookie_changed)
+        self.url_input.textChanged.connect(lambda _t: self._apply_available_heights(None))
 
         self.task_manager.analyze_finished.connect(self._on_analyze_done)
         self.task_manager.task_updated.connect(self._on_task_updated)
@@ -382,6 +415,23 @@ class DownloadPage(QWidget):
         btn = self.format_group.checkedButton()
         return getattr(btn, "format_key", "BEST")
 
+    def _apply_available_heights(self, available_heights: set[int] | None):
+        always_enabled = {"BEST", "MP3 HQ", "MP3"}
+        for key, card in self.format_buttons.items():
+            if key in always_enabled:
+                card.setEnabled(True)
+            elif available_heights is None:
+                card.setEnabled(False)
+            else:
+                try:
+                    h = int(key.rstrip("p"))
+                except ValueError:
+                    h = 0
+                card.setEnabled(h in available_heights)
+        checked = self.format_group.checkedButton()
+        if checked is not None and not checked.isEnabled():
+            self.format_buttons["BEST"].setChecked(True)
+
     def _on_analyze(self):
         url = self.url_input.text().strip()
         if not url:
@@ -398,6 +448,8 @@ class DownloadPage(QWidget):
         self.btn_analyze.setText("ANALYZE")
         if res.get("ok"):
             self.analyzed_meta = res
+            avail = {int(h) for h in (res.get("available_heights") or [])}
+            self._apply_available_heights(avail)
             self.preview_title.setText(res["title"][:65])
             self.preview_sub.setText("Бэлэн боллоо. Форматаа сонгоод START DOWNLOAD дарна уу.")
             self.preview_meta.setText(
@@ -431,6 +483,7 @@ class DownloadPage(QWidget):
             platform=self.analyzed_meta.get("platform") or "Web",
             duration=self.analyzed_meta.get("duration") or "—",
             resolution=self.analyzed_meta.get("resolution") or "—",
+            premiere_h264=self.chk_premiere_h264.isChecked(),
         )
         self.current_task_id = task.task_id
         self.graph.reset()

@@ -4,7 +4,7 @@ setlocal EnableExtensions
 cd /d "%~dp0"
 
 echo ========================================================
-echo   B1no Media Downloader PRO v1.1.0 - Release Builder
+echo   B1no Media Downloader PRO v1.2.0 - Release Builder
 echo ========================================================
 
 for /f "delims=" %%I in ('python -c "import sys; print(sys.base_prefix)"') do set "PY_BASE=%%I"

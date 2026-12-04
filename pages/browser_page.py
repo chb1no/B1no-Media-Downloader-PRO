@@ -432,7 +432,7 @@ class _CapturedItemCard(CardWidget):
 class BrowserPage(QWidget):
     """Browser Companion & Extension Bridge page powered by ThreadingHTTPServer (127.0.0.1:17890)."""
 
-    DEFAULT_URL = "https://lolokino.buzz"
+    DEFAULT_URL = "https://www.youtube.com"
 
     def __init__(self, task_manager: TaskManager, db: DatabaseManager):
         super().__init__()
@@ -546,20 +546,11 @@ class BrowserPage(QWidget):
         quick_lbl.setStyleSheet(f"color:{MUTED};font-size:12px;font-weight:600;background:transparent;")
         quick_row.addWidget(quick_lbl)
 
-        sites = [
-            ("YouTube", "https://www.youtube.com"),
-            ("TikTok", "https://www.tiktok.com"),
-            ("Facebook", "https://www.facebook.com"),
-            ("Instagram", "https://www.instagram.com"),
-            ("Lolokino", "https://lolokino.buzz"),
-            ("WowKino", "https://wowkino.party"),
-        ]
-        for name, link in sites:
-            sb = PushButton(FIF.LINK, name)
-            sb.setCursor(Qt.PointingHandCursor)
-            sb.setFixedHeight(30)
-            sb.clicked.connect(lambda _, u=link: self._open_url(u))
-            quick_row.addWidget(sb)
+        btn_yt = PushButton(FIF.LINK, "YouTube")
+        btn_yt.setCursor(Qt.PointingHandCursor)
+        btn_yt.setFixedHeight(30)
+        btn_yt.clicked.connect(lambda: self._open_url("https://www.youtube.com"))
+        quick_row.addWidget(btn_yt)
 
         quick_row.addStretch()
         ll.addLayout(quick_row)

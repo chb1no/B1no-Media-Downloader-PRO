@@ -68,7 +68,7 @@ if __name__ == "__main__":
     if sys.platform == "win32":
         try:
             import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("B1no.MediaDownloader.PRO.1.1")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("B1no.MediaDownloader.PRO.1.2")
         except Exception:
             pass
 

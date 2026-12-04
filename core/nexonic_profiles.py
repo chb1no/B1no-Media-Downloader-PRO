@@ -30,7 +30,7 @@ class NexonicProfileManager:
 
     DOMAIN_RULES: tuple[DomainRule, ...] = (
         DomainRule(
-            patterns=("lolokino.", "wowkino.", "estream.", "highstream.", "streamtunnel.", "abyssplayer."),
+            patterns=("estream.", "highstream.", "streamtunnel.", "abyssplayer."),
             user_agent=DEFAULT_UA,
             concurrent_fragments=8,
             retries=10,
@@ -40,30 +40,6 @@ class NexonicProfileManager:
             patterns=("youtube.com", "youtu.be", "googlevideo.com"),
             user_agent=DEFAULT_UA,
             default_referer="https://www.youtube.com/",
-            concurrent_fragments=4,
-            retries=10,
-            fragment_retries=10,
-        ),
-        DomainRule(
-            patterns=("tiktok.com", "tiktokcdn", "byteoversea."),
-            user_agent=DEFAULT_UA,
-            default_referer="https://www.tiktok.com/",
-            concurrent_fragments=4,
-            retries=10,
-            fragment_retries=10,
-        ),
-        DomainRule(
-            patterns=("facebook.com", "fb.watch", "fbcdn.net"),
-            user_agent=DEFAULT_UA,
-            default_referer="https://www.facebook.com/",
-            concurrent_fragments=4,
-            retries=10,
-            fragment_retries=10,
-        ),
-        DomainRule(
-            patterns=("instagram.com", "cdninstagram.com"),
-            user_agent=DEFAULT_UA,
-            default_referer="https://www.instagram.com/",
             concurrent_fragments=4,
             retries=10,
             fragment_retries=10,

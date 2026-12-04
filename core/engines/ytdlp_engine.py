@@ -9,6 +9,12 @@ from urllib.parse import urlparse
 from typing import Callable, Optional
 import yt_dlp
 from core.engines.base_engine import BaseDownloadEngine
+from core.ffmpeg_tools import (
+    find_ffmpeg_exe,
+    is_premiere_compatible_codecs,
+    probe_media,
+    transcode_to_premiere_h264,
+)
 from core.models import DownloadTask, DownloadStatus
 from core.nexonic_profiles import NexonicProfileManager
 
@@ -70,15 +76,7 @@ def _format_duration(seconds: Optional[int]) -> str:
 
 
 def _find_ffmpeg_path() -> Optional[str]:
-    candidates = [
-        Path(__file__).resolve().parents[2] / "bin" / "ffmpeg.exe",
-        Path(sys.executable).resolve().parent / "bin" / "ffmpeg.exe",
-        Path.cwd() / "bin" / "ffmpeg.exe",
-    ]
-    for p in candidates:
-        if p.exists():
-            return str(p)
-    return shutil.which("ffmpeg")
+    return find_ffmpeg_exe()
 
 
 def _normalize_stream_url(url: str, detected_by: str = "") -> tuple[str, dict]:
@@ -111,7 +109,7 @@ _TITLE_PIPE_SUFFIX_RE = re.compile(r"\s*\|[^|]*$")
 _TITLE_DASH_SUFFIX_RE = re.compile(
     r"\s*[-–—]\s*(?:"
     r"watch(?:\s+online)?|view(?:\s+online)?|stream(?:\s+online)?|free(?:\s+online)?|"
-    r"full\s+movie|download|online|hd|wowkino|lolokino|youtube|vimeo|tiktok|facebook|instagram|"
+    r"full\s+movie|download|online|hd|youtube|vimeo|"
     r"үзэх|шууд|монгол"
     r").*$",
     re.IGNORECASE,
@@ -271,22 +269,51 @@ class YtDlpEngine(BaseDownloadEngine):
             opts["cookiesfrombrowser"] = (self.browser_for_cookies,)
         return opts
 
-    def _build_format_string(self, format_code: str) -> str:
+    def _build_format_string(self, format_code: str, premiere_h264: bool = False) -> str:
         if not self.has_ffmpeg:
             if format_code in ("MP3", "MP3 HQ"):
                 return "ba[ext=m4a]/ba/b"
             return "b[ext=mp4]/b"
 
         mapping = {
-            "BEST": "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba[ext=m4a]/bv*+ba/b",
-            "1080p": "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba[ext=m4a]/bv*[height<=1080]+ba/b",
-            "720p": "bv*[height<=720][ext=mp4]+ba[ext=m4a]/bv*[height<=720]+ba[ext=m4a]/bv*[height<=720]+ba/b",
-            "480p": "bv*[height<=480][ext=mp4]+ba[ext=m4a]/bv*[height<=480]+ba[ext=m4a]/bv*[height<=480]+ba/b",
-            "360p": "bv*[height<=360][ext=mp4]+ba[ext=m4a]/bv*[height<=360]+ba[ext=m4a]/bv*[height<=360]+ba/b",
+            "BEST": "bv*+ba/b",
+            "2160p": "bv*[height<=2160]+ba/b[height<=2160]/bv*+ba/b",
+            "1440p": "bv*[height<=1440]+ba/b[height<=1440]/bv*+ba/b",
+            "1080p": "bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b",
+            "720p": "bv*[height<=720]+ba/b[height<=720]/bv*+ba/b",
+            "480p": "bv*[height<=480]+ba/b[height<=480]/bv*+ba/b",
+            "360p": "bv*[height<=360]+ba/b[height<=360]/bv*+ba/b",
             "MP3": "ba[ext=m4a]/ba/b",
             "MP3 HQ": "ba[ext=m4a]/ba/b",
         }
-        return mapping.get(format_code, "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b")
+        return mapping.get(format_code, "bv*+ba/b")
+
+    @staticmethod
+    def _extract_available_heights(formats: list, fallback_height: Optional[int] = None) -> list[int]:
+        standard = (2160, 1440, 1080, 720, 480, 360)
+        detected: set[int] = set()
+        for f in formats or []:
+            if f.get("vcodec") == "none":
+                continue
+            h = f.get("height")
+            w = f.get("width")
+            if not h and not w:
+                continue
+            dims = [d for d in (h, w) if isinstance(d, (int, float)) and d > 0]
+            if h in standard:
+                detected.add(int(h))
+            elif dims and min(dims) in standard:
+                detected.add(int(min(dims)))
+            elif w and h:
+                for tier, req_w in ((2160, 3800), (1440, 2500), (1080, 1900), (720, 1260), (480, 840), (360, 620)):
+                    if h >= tier or w >= req_w:
+                        detected.add(tier)
+                        break
+        if not detected and fallback_height:
+            for tier in standard:
+                if fallback_height >= tier:
+                    detected.add(tier)
+        return sorted(detected, reverse=True)
 
     def analyze(self, url: str) -> dict:
         target_url, extra_headers = _normalize_stream_url(url)
@@ -316,6 +343,7 @@ class YtDlpEngine(BaseDownloadEngine):
                     max_height = max(heights) if heights else info.get("height")
                     fps_list = [f.get("fps") for f in formats if f.get("fps")]
                     max_fps = max(fps_list) if fps_list else info.get("fps")
+                    available_heights = self._extract_available_heights(formats, info.get("height"))
 
                     title = info.get("title") or "Untitled Video"
                     return {
@@ -324,6 +352,7 @@ class YtDlpEngine(BaseDownloadEngine):
                         "platform": (info.get("extractor_key") or "Web").upper(),
                         "duration": _format_duration(info.get("duration")),
                         "resolution": f"{max_height}p (Max)" if max_height else "Auto",
+                        "available_heights": available_heights,
                         "fps": f"{int(max_fps)} FPS" if max_fps else "—",
                         "thumbnail": info.get("thumbnail") or "",
                         "filesize": _format_bytes(
@@ -365,7 +394,10 @@ class YtDlpEngine(BaseDownloadEngine):
             origin=origin,
             user_agent=user_agent,
         )
-        opts["format"] = self._build_format_string(task.format_code)
+        opts["format"] = self._build_format_string(
+            task.format_code,
+            premiere_h264=bool(getattr(task, "premiere_h264", False)),
+        )
         opts["outtmpl"] = outtmpl_str
         opts["progress_hooks"] = [hook]
         opts["continuedl"] = True
@@ -501,11 +533,56 @@ class YtDlpEngine(BaseDownloadEngine):
                             final_path = str(Path(final_path).with_suffix(".mp3"))
                         elif Path(final_path).with_suffix(".mp4").exists():
                             final_path = str(Path(final_path).with_suffix(".mp4"))
-                        elif task.format_code not in ("MP3", "MP3 HQ") and opts.get("outtmpl", "").endswith(".mp4"):
+                        elif not Path(final_path).exists():
+                            for cand_ext in (".mkv", ".webm", ".mov"):
+                                cand = Path(final_path).with_suffix(cand_ext)
+                                if cand.exists():
+                                    final_path = str(cand)
+                                    break
+                        if task.format_code not in ("MP3", "MP3 HQ") and not Path(final_path).exists() and opts.get("outtmpl", "").endswith(".mp4"):
                             final_path = opts["outtmpl"]
                         task.file_path = final_path
                         if Path(final_path).stem:
                             task.title = Path(final_path).stem
+
+                if (
+                    getattr(task, "premiere_h264", False)
+                    and task.format_code not in ("MP3", "MP3 HQ")
+                    and task.file_path
+                    and Path(task.file_path).exists()
+                    and self.has_ffmpeg
+                ):
+                    probe = probe_media(task.file_path)
+                    vcodec = probe.get("vcodec", "")
+                    acodec = probe.get("acodec", "")
+                    if probe.get("ok") and not is_premiere_compatible_codecs(vcodec, acodec):
+                        logger.info(
+                            "Task [%s] codecs (%s / %s) are not Premiere H.264/AAC; transcoding...",
+                            task.task_id,
+                            vcodec,
+                            acodec,
+                        )
+                        task.speed_text = f"H.264 хөрвүүлж байна ({vcodec})..."
+                        task.eta_text = "—"
+                        task.progress = 99.0
+                        progress_cb(task)
+
+                        def _on_transcode_pct(pct: int):
+                            task.speed_text = f"H.264 хөрвүүлж байна ({pct}%)"
+                            progress_cb(task)
+
+                        try:
+                            converted = transcode_to_premiere_h264(
+                                Path(task.file_path),
+                                progress_cb=_on_transcode_pct,
+                                should_abort=get_control_state,
+                            )
+                            task.file_path = str(converted)
+                            task.title = converted.stem
+                        except InterruptedError as sig:
+                            if str(sig) == "PAUSE":
+                                raise _DownloadPausedException("User paused during transcode")
+                            raise yt_dlp.utils.DownloadCancelled("User cancelled during transcode")
 
                 task.status = DownloadStatus.COMPLETED
                 task.progress = 100.0

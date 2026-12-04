@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 from PySide6.QtCore import QMetaObject, QThread, Qt, Signal
 from PySide6.QtWidgets import QApplication
 
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.2.0"
 VERSIONS_URL = "https://raw.githubusercontent.com/chb1no/B1no-Media-Downloader-PRO/main/versions.json"
 
 logger = logging.getLogger("B1noApp")

@@ -1,6 +1,6 @@
 {
-  "latest_version": "1.1.1",
+  "latest_version": "1.2.0",
   "release_date": "2026-12-04",
-  "download_url": "https://github.com/chb1no/B1no-Media-Downloader-PRO/releases/download/v1.1.1/B1no_Media_Downloader_PRO_v1.1.1_Setup.exe",
-  "release_notes": "Deduplicated HLS streams and added automatic clean page title extraction."
+  "download_url": "https://github.com/chb1no/B1no-Media-Downloader-PRO/releases/download/v1.2.0/B1no_Media_Downloader_PRO_v1.2.0_Setup.exe",
+  "release_notes": "Added Media Studio Converter & Trimmer, Standard H.264 (MP4) mode, dynamic resolution selector (up to 4K 2160p), output folder & disk space check, and NVIDIA NVENC GPU acceleration with automatic CPU fallback."
 }

@@ -1,5 +1,5 @@
 #define MyAppName "B1no Media Downloader PRO"
-#define MyAppVersion "1.1.1"
+#define MyAppVersion "1.2.0"
 #define MyAppPublisher "B1no"
 #define MyAppExeName "B1no_Media_Downloader_PRO.exe"
 

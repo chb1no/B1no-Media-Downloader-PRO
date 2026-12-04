@@ -1,6 +1,6 @@
 from PySide6.QtCore import Qt, QRect, QTimer
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
-from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QApplication, QLabel
 from qfluentwidgets import (
     FluentIcon as FIF,
     FluentWindow,
@@ -12,6 +12,7 @@ from app.task_manager import TaskManager
 from core.updater import APP_VERSION, UpdateCheckerThread
 from database.db_manager import DatabaseManager
 from pages.browser_page import BrowserPage
+from pages.converter_page import ConverterPage
 from pages.download_page import DownloadPage
 from pages.playlist_page import PlaylistPage
 from pages.settings_saved_pages import SavedLinksPage, SettingsPage
@@ -114,8 +115,7 @@ class MainWindow(FluentWindow):
 
         self.setWindowTitle("B1no Media Downloader")
         self.setWindowIcon(load_app_icon())
-        self.resize(1380, 880)
-        self.setMinimumSize(1240, 780)
+        self._apply_centered_screen_geometry()
 
         self.db = DatabaseManager()
         self.task_manager = TaskManager(self.db, max_concurrent=3)
@@ -126,6 +126,19 @@ class MainWindow(FluentWindow):
         self._init_pages()
         apply_window_backdrop(self)
         QTimer.singleShot(3000, self._start_auto_update_check)
+
+    def _apply_centered_screen_geometry(self):
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            target_w = max(860, min(1280, avail.width() - 60))
+            target_h = max(600, min(820, avail.height() - 60))
+            self.setMinimumSize(min(1000, target_w), min(640, target_h))
+            self.resize(target_w, target_h)
+            self.move(avail.center() - self.rect().center())
+        else:
+            self.setMinimumSize(1000, 640)
+            self.resize(1280, 820)
 
     def _init_title_bar(self):
         pro_tag = QLabel("PRO", self.titleBar)
@@ -176,6 +189,7 @@ class MainWindow(FluentWindow):
             self.db,
             mode="COMPLETED",
         )
+        self.converter_page = ConverterPage()
         self.playlist_page = PlaylistPage(self.task_manager)
         self.saved_links_page = SavedLinksPage(self.db, self.task_manager)
         self.settings_page = SettingsPage(self.db, self.task_manager)
@@ -184,11 +198,12 @@ class MainWindow(FluentWindow):
         self.pages = [
             self.download_page,
             self.browser_page,
+            self.playlist_page,
+            self.converter_page,
+            self.saved_links_page,
             self.history_page,
             self.active_page,
             self.completed_page,
-            self.playlist_page,
-            self.saved_links_page,
             self.settings_page,
             self.about_page,
         ]
@@ -196,11 +211,12 @@ class MainWindow(FluentWindow):
         route_names = [
             "downloadPage",
             "browserPage",
+            "playlistPage",
+            "converterPage",
+            "savedLinksPage",
             "historyPage",
             "activePage",
             "completedPage",
-            "playlistPage",
-            "savedLinksPage",
             "settingsPage",
             "aboutPage",
         ]
@@ -214,6 +230,7 @@ class MainWindow(FluentWindow):
         self.addSubInterface(self.download_page, FIF.DOWNLOAD, "Татах", isTransparent=True)
         self.addSubInterface(self.browser_page, FIF.GLOBE, "Вэб хөтөч", isTransparent=True)
         self.addSubInterface(self.playlist_page, FIF.LIBRARY, "Playlist татах", isTransparent=True)
+        self.addSubInterface(self.converter_page, FIF.CUT, "Хөрвүүлэгч", isTransparent=True)
         self.addSubInterface(self.saved_links_page, FIF.LINK, "Хадгалсан линкүүд", isTransparent=True)
 
         self.navigationInterface.addSeparator(NavigationItemPosition.TOP)
@@ -265,11 +282,15 @@ class MainWindow(FluentWindow):
     def _cleanup_before_exit(self):
         if hasattr(self, "browser_page") and hasattr(self.browser_page, "bridge"):
             self.browser_page.bridge.stop()
+        if hasattr(self, "converter_page"):
+            self.converter_page.shutdown()
         self.close()
 
     def closeEvent(self, event):
         if hasattr(self, "browser_page") and hasattr(self.browser_page, "bridge"):
             self.browser_page.bridge.stop()
+        if hasattr(self, "converter_page"):
+            self.converter_page.shutdown()
         if self._auto_updater is not None and self._auto_updater.isRunning():
             self._auto_updater.wait(1500)
         if hasattr(self, "about_page") and getattr(self.about_page, "_checker", None) is not None:
