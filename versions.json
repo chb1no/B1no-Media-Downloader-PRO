@@ -1,0 +1,6 @@
+{
+  "latest_version": "1.1.1",
+  "release_date": "2026-12-04",
+  "download_url": "https://github.com/chb1no/B1no-Media-Downloader-PRO/releases/download/v1.1.1/B1no_Media_Downloader_PRO_v1.1.1_Setup.exe",
+  "release_notes": "Deduplicated HLS streams and added automatic clean page title extraction."
+}

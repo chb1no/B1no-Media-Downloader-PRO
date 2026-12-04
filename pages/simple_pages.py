@@ -1,3 +1,5 @@
+from typing import Callable, Optional
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout
 from qfluentwidgets import (
@@ -6,12 +8,153 @@ from qfluentwidgets import (
     CardWidget,
     FluentIcon as FIF,
     IconWidget,
+    InfoBar,
+    InfoBarPosition,
+    MessageBox,
+    MessageBoxBase,
+    PrimaryPushButton,
+    ProgressBar,
     StrongBodyLabel,
     SubtitleLabel,
     TitleLabel,
 )
+from core.updater import (
+    APP_VERSION,
+    UpdateCheckerThread,
+    UpdateDownloaderThread,
+    launch_installer_and_quit,
+)
 from ui.theme import CYAN, GREEN, MUTED, TEXT, create_app_icon
 from widgets.neon_widgets import NeonCard
+
+
+class _UpdateDownloadDialog(MessageBoxBase):
+    """Modal Fluent progress dialog while downloading a new Setup.exe release."""
+
+    def __init__(
+        self,
+        download_url: str,
+        latest_version: str,
+        parent=None,
+        on_before_exit: Optional[Callable[[], None]] = None,
+    ):
+        super().__init__(parent)
+        self._on_before_exit = on_before_exit
+        self._cancelled_by_user = False
+
+        self.titleLabel = SubtitleLabel(f"Шинэчлэлт татаж байна (v{latest_version})", self)
+        self.statusLabel = BodyLabel("Downloads хавтас руу татахад бэлтгэж байна...", self)
+        self.statusLabel.setWordWrap(True)
+        self.progressBar = ProgressBar(self)
+        self.progressBar.setRange(0, 100)
+        self.progressBar.setValue(0)
+
+        self.viewLayout.addWidget(self.titleLabel)
+        self.viewLayout.addWidget(self.statusLabel)
+        self.viewLayout.addWidget(self.progressBar)
+
+        self.yesButton.hide()
+        self.cancelButton.setText("Цуцлах")
+        self.widget.setMinimumWidth(420)
+
+        self.downloader = UpdateDownloaderThread(
+            download_url=download_url,
+            auto_launch=False,
+            parent=self,
+        )
+        self.downloader.progress.connect(self._on_progress)
+        self.downloader.bytes_progress.connect(self._on_bytes_progress)
+        self.downloader.download_finished.connect(self._on_finished)
+        self.downloader.download_failed.connect(self._on_failed)
+        self.downloader.start()
+
+    def _on_progress(self, pct: int):
+        if pct < 0:
+            self.progressBar.setRange(0, 0)
+        else:
+            if self.progressBar.maximum() == 0:
+                self.progressBar.setRange(0, 100)
+            self.progressBar.setValue(pct)
+
+    def _on_bytes_progress(self, downloaded: int, total: int):
+        dl_mb = downloaded / (1024 * 1024)
+        if total > 0:
+            tot_mb = total / (1024 * 1024)
+            pct = min(100, int(downloaded * 100 / total))
+            self.statusLabel.setText(f"Татаж байна: {dl_mb:.1f} / {tot_mb:.1f} MB ({pct}%)")
+        else:
+            self.statusLabel.setText(f"Татаж байна: {dl_mb:.1f} MB")
+
+    def _on_finished(self, installer_path: str):
+        self.accept()
+        launch_installer_and_quit(installer_path, on_before_exit=self._on_before_exit)
+
+    def _on_failed(self, error_msg: str):
+        if not self._cancelled_by_user:
+            InfoBar.error(
+                title="Таталт амжилтгүй боллоо",
+                content=error_msg or "Шинэчлэлт татах үед алдаа гарлаа.",
+                orient=Qt.Horizontal,
+                isClosable=True,
+                position=InfoBarPosition.TOP_RIGHT,
+                duration=5000,
+                parent=self.parent() or self,
+            )
+        super().reject()
+
+    def reject(self):
+        self._cancelled_by_user = True
+        if self.downloader.isRunning():
+            self.downloader.cancel()
+            self.downloader.wait(2000)
+        super().reject()
+
+
+def prompt_and_install_update(
+    parent,
+    info: dict,
+    on_before_exit: Optional[Callable[[], None]] = None,
+) -> bool:
+    """Show Fluent prompt asking whether to download and install the newer version."""
+    latest = str(info.get("latest_version") or "").strip()
+    release_date = str(info.get("release_date") or "").strip()
+    notes = str(info.get("release_notes") or "").strip()
+    download_url = str(info.get("download_url") or "").strip()
+
+    lines = [
+        f"Одоогийн хувилбар: v{APP_VERSION}",
+        f"Шинэ хувилбар: v{latest}" + (f" ({release_date})" if release_date else ""),
+    ]
+    if notes:
+        lines.append(f"\nӨөрчлөлтүүд:\n{notes}")
+    lines.append("\nШууд татаж суулгах уу?")
+
+    box = MessageBox(f"Шинэ хувилбар бэлэн боллоо (v{latest})", "\n".join(lines), parent)
+    box.yesButton.setText("Татах ба суулгах")
+    box.cancelButton.setText("Дараа")
+    if not box.exec():
+        return False
+
+    if not download_url:
+        InfoBar.warning(
+            title="Татах холбоос олдсонгүй",
+            content="versions.json дотор download_url хоосон байна.",
+            orient=Qt.Horizontal,
+            isClosable=True,
+            position=InfoBarPosition.TOP_RIGHT,
+            duration=4000,
+            parent=parent,
+        )
+        return False
+
+    dlg = _UpdateDownloadDialog(
+        download_url=download_url,
+        latest_version=latest,
+        parent=parent,
+        on_before_exit=on_before_exit,
+    )
+    dlg.exec()
+    return True
 
 
 class SimplePage(QWidget):
@@ -72,8 +215,11 @@ class SettingsPage(SimplePage):
 
 
 class AboutPage(QWidget):
-    def __init__(self):
+    def __init__(self, on_before_exit: Optional[Callable[[], None]] = None):
         super().__init__()
+        self._on_before_exit = on_before_exit
+        self._checker: Optional[UpdateCheckerThread] = None
+
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(14)
@@ -89,7 +235,7 @@ class AboutPage(QWidget):
         text_col = QVBoxLayout()
         text_col.setSpacing(4)
         title = TitleLabel("B1no Media Downloader PRO")
-        sub = BodyLabel("Windows 11 Fluent 2 Edition  •  Version 5.5")
+        sub = BodyLabel(f"Windows 11 Fluent 2 Edition  •  v{APP_VERSION}")
         sub.setStyleSheet(f"color:{CYAN};font-size:13px;font-weight:600;background:transparent;")
         desc = CaptionLabel(
             "Олон платформ, HLS/m3u8 урсгал баригч, плейлист бөөнөөр татах, хурд хязгаарлагч болон SQLite түүхийн удирдлага."
@@ -97,10 +243,25 @@ class AboutPage(QWidget):
         desc.setWordWrap(True)
         desc.setStyleSheet(f"color:{MUTED};font-size:13px;background:transparent;")
 
+        update_row = QHBoxLayout()
+        update_row.setContentsMargins(0, 6, 0, 0)
+        update_row.setSpacing(12)
+
+        self.btn_check_update = PrimaryPushButton(FIF.SYNC, "Шинэчлэл шалгах", hero)
+        self.btn_check_update.setCursor(Qt.PointingHandCursor)
+        self.btn_check_update.clicked.connect(self.check_for_updates)
+
+        self.update_status_lbl = CaptionLabel(f"Одоогийн хувилбар: v{APP_VERSION}", hero)
+        self.update_status_lbl.setStyleSheet(f"color:{MUTED};font-size:12px;background:transparent;")
+
+        update_row.addWidget(self.btn_check_update)
+        update_row.addWidget(self.update_status_lbl, 1)
+
         text_col.addWidget(title)
         text_col.addWidget(sub)
         text_col.addSpacing(4)
         text_col.addWidget(desc)
+        text_col.addLayout(update_row)
 
         hl.addWidget(logo, 0, Qt.AlignTop)
         hl.addLayout(text_col, 1)
@@ -147,3 +308,52 @@ class AboutPage(QWidget):
         sl.addLayout(grid)
         root.addWidget(specs)
         root.addStretch()
+
+    def check_for_updates(self):
+        if self._checker is not None and self._checker.isRunning():
+            return
+        self.btn_check_update.setEnabled(False)
+        self.update_status_lbl.setText("Шинэчлэл шалгаж байна...")
+
+        self._checker = UpdateCheckerThread(manual=True, parent=self)
+        self._checker.update_available.connect(self._on_manual_update_available)
+        self._checker.up_to_date.connect(self._on_manual_up_to_date)
+        self._checker.check_failed.connect(self._on_manual_check_failed)
+        self._checker.finished.connect(self._on_check_finished)
+        self._checker.start()
+
+    def _on_check_finished(self):
+        self.btn_check_update.setEnabled(True)
+
+    def _on_manual_update_available(self, info: dict):
+        latest = info.get("latest_version", "")
+        self.update_status_lbl.setText(f"Шинэ хувилбар олдлоо: v{latest}")
+        self.update_status_lbl.setStyleSheet(f"color:{CYAN};font-size:12px;font-weight:600;background:transparent;")
+        host = self.window() if self.window() is not None else self
+        prompt_and_install_update(host, info, on_before_exit=self._on_before_exit)
+
+    def _on_manual_up_to_date(self, current_ver: str):
+        self.update_status_lbl.setText(f"Хамгийн сүүлийн хувилбар байна (v{current_ver}).")
+        self.update_status_lbl.setStyleSheet(f"color:{GREEN};font-size:12px;background:transparent;")
+        InfoBar.success(
+            title="Шинэчлэл шалгалт",
+            content=f"Та хамгийн сүүлийн хувилбарыг (v{current_ver}) ашиглаж байна.",
+            orient=Qt.Horizontal,
+            isClosable=True,
+            position=InfoBarPosition.TOP_RIGHT,
+            duration=3500,
+            parent=self.window() or self,
+        )
+
+    def _on_manual_check_failed(self, _error_msg: str):
+        self.update_status_lbl.setText("Шинэчлэл шалгаж чадсангүй — интернэт холболтоо шалгана уу.")
+        self.update_status_lbl.setStyleSheet(f"color:{MUTED};font-size:12px;background:transparent;")
+        InfoBar.warning(
+            title="Шалгалт амжилтгүй",
+            content="Шинэчлэлийн мэдээлэл татаж чадсангүй. Интернэт холболтоо шалгана уу.",
+            orient=Qt.Horizontal,
+            isClosable=True,
+            position=InfoBarPosition.TOP_RIGHT,
+            duration=4000,
+            parent=self.window() or self,
+        )

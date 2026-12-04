@@ -1,4 +1,4 @@
-from PySide6.QtCore import Qt, QRect
+from PySide6.QtCore import Qt, QRect, QTimer
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QLabel
 from qfluentwidgets import (
@@ -9,12 +9,13 @@ from qfluentwidgets import (
 )
 
 from app.task_manager import TaskManager
+from core.updater import APP_VERSION, UpdateCheckerThread
 from database.db_manager import DatabaseManager
 from pages.browser_page import BrowserPage
 from pages.download_page import DownloadPage
 from pages.playlist_page import PlaylistPage
 from pages.settings_saved_pages import SavedLinksPage, SettingsPage
-from pages.simple_pages import AboutPage
+from pages.simple_pages import AboutPage, prompt_and_install_update
 from pages.task_pages import TaskListPage
 from ui.theme import (
     FLUENT_ACCENT_LIGHT,
@@ -102,7 +103,7 @@ class EditionFooterWidget(NavigationWidget):
         painter.drawText(
             QRect(text_x, card_rect.top() + 21, text_w, 15),
             Qt.AlignLeft | Qt.AlignVCenter,
-            "Version 5.5",
+            f"v{APP_VERSION}",
         )
 
 
@@ -118,11 +119,13 @@ class MainWindow(FluentWindow):
 
         self.db = DatabaseManager()
         self.task_manager = TaskManager(self.db, max_concurrent=3)
+        self._auto_updater = None
 
         self._init_title_bar()
         self._init_navigation()
         self._init_pages()
         apply_window_backdrop(self)
+        QTimer.singleShot(3000, self._start_auto_update_check)
 
     def _init_title_bar(self):
         pro_tag = QLabel("PRO", self.titleBar)
@@ -176,7 +179,7 @@ class MainWindow(FluentWindow):
         self.playlist_page = PlaylistPage(self.task_manager)
         self.saved_links_page = SavedLinksPage(self.db, self.task_manager)
         self.settings_page = SettingsPage(self.db, self.task_manager)
-        self.about_page = AboutPage()
+        self.about_page = AboutPage(on_before_exit=self._cleanup_before_exit)
 
         self.pages = [
             self.download_page,
@@ -243,11 +246,36 @@ class MainWindow(FluentWindow):
             widget=self.edition_footer,
             onClick=lambda: self.switchTo(self.about_page),
             position=NavigationItemPosition.BOTTOM,
-            tooltip="B1no Media Downloader PRO Edition • Version 5.5",
+            tooltip=f"B1no Media Downloader PRO Edition • v{APP_VERSION}",
         )
 
         self.stackedWidget.currentChanged.connect(self._on_page_changed)
         self.switch_page(0)
+
+    def _start_auto_update_check(self):
+        if self._auto_updater is not None and self._auto_updater.isRunning():
+            return
+        self._auto_updater = UpdateCheckerThread(manual=False, parent=self)
+        self._auto_updater.update_available.connect(self._on_auto_update_available)
+        self._auto_updater.start()
+
+    def _on_auto_update_available(self, info: dict):
+        prompt_and_install_update(self, info, on_before_exit=self._cleanup_before_exit)
+
+    def _cleanup_before_exit(self):
+        if hasattr(self, "browser_page") and hasattr(self.browser_page, "bridge"):
+            self.browser_page.bridge.stop()
+        self.close()
+
+    def closeEvent(self, event):
+        if hasattr(self, "browser_page") and hasattr(self.browser_page, "bridge"):
+            self.browser_page.bridge.stop()
+        if self._auto_updater is not None and self._auto_updater.isRunning():
+            self._auto_updater.wait(1500)
+        if hasattr(self, "about_page") and getattr(self.about_page, "_checker", None) is not None:
+            if self.about_page._checker.isRunning():
+                self.about_page._checker.wait(1500)
+        super().closeEvent(event)
 
     def _on_page_changed(self, _index: int):
         page = self.stackedWidget.currentWidget()
