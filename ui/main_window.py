@@ -133,14 +133,14 @@ class MainWindow(FluentWindow):
         screen = QApplication.primaryScreen()
         if screen is not None:
             avail = screen.availableGeometry()
-            target_w = max(860, min(1280, avail.width() - 60))
-            target_h = max(600, min(820, avail.height() - 60))
-            self.setMinimumSize(min(1000, target_w), min(640, target_h))
+            target_w = max(900, min(1240, avail.width() - 48))
+            target_h = max(620, min(860, avail.height() - 48))
+            self.setMinimumSize(min(1000, target_w), min(680, target_h))
             self.resize(target_w, target_h)
             self.move(avail.center() - self.rect().center())
         else:
-            self.setMinimumSize(1000, 640)
-            self.resize(1280, 820)
+            self.setMinimumSize(1000, 680)
+            self.resize(1240, 860)
 
     def _init_title_bar(self):
         pro_tag = QLabel(f"v{APP_VERSION}", self.titleBar)
@@ -226,7 +226,7 @@ class MainWindow(FluentWindow):
             page.setObjectName(name)
 
         # Preserve inner workspace padding expected by pages inside StackedWidget
-        self.stackedWidget.hBoxLayout.setContentsMargins(20, 18, 20, 18)
+        self.stackedWidget.hBoxLayout.setContentsMargins(18, 12, 18, 12)
 
         # Primary capture & playlists
         self.addSubInterface(self.download_page, FIF.DOWNLOAD, "Татах", isTransparent=True)

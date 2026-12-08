@@ -300,6 +300,61 @@ def probe_media(file_path: str | Path) -> dict:
         return {"ok": False, "error": str(exc)}
 
 
+def extract_preview_frame(
+    ffmpeg_exe: str,
+    input_path: Path | str,
+    timestamp_sec: float,
+    width: int = 320,
+) -> Optional[bytes]:
+    """Extract a single JPEG preview frame via fast input keyframe seek without temporary files."""
+    if not ffmpeg_exe:
+        return None
+    src = Path(input_path)
+    if not src.exists() or not src.is_file():
+        return None
+
+    target_w = max(64, int(width))
+    for ts in (max(0.0, float(timestamp_sec)), max(0.0, float(timestamp_sec) - 0.6)):
+        cmd = [
+            ffmpeg_exe,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            f"{ts:.2f}",
+            "-i",
+            str(src),
+            "-frames:v",
+            "1",
+            "-vf",
+            f"scale={target_w}:-1:flags=fast_bilinear",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "mjpeg",
+            "-q:v",
+            "5",
+            "pipe:1",
+        ]
+        try:
+            proc = subprocess.run(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=4,
+                creationflags=_no_window_flags(),
+            )
+            if proc.returncode == 0 and proc.stdout:
+                return bytes(proc.stdout)
+        except Exception as exc:
+            logger.debug("Preview frame seek failed at %.2fs (%s): %s", ts, src.name, exc)
+            return None
+        if float(timestamp_sec) <= 0.6:
+            break
+    return None
+
+
 def resolve_unique_output_path(
     input_path: Path,
     tag: str,

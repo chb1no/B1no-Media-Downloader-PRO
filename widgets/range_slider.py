@@ -159,32 +159,48 @@ class RangeSlider(QWidget):
             frame = self._preview_provider(int(value))
             if frame is None or frame.isNull():
                 if self._preview_popup is not None:
-                    self._preview_popup.hide()
+                    try:
+                        self._preview_popup.hide()
+                    except RuntimeError:
+                        self._preview_popup = None
                 return
             if self._preview_popup is None:
                 self._preview_popup = PreviewPopup()
-            self._preview_popup.setPreview(frame, self._formatter(int(value)))
-            self._preview_popup.show()
+            try:
+                self._preview_popup.setPreview(frame, self._formatter(int(value)))
+                self._preview_popup.show()
+            except RuntimeError:
+                self._preview_popup = PreviewPopup()
+                self._preview_popup.setPreview(frame, self._formatter(int(value)))
+                self._preview_popup.show()
 
-        if self._preview_popup is not None and self._preview_popup.isVisible():
-            global_pt = self.mapToGlobal(QPoint(int(local_x), 0))
-            pop_w = self._preview_popup.width()
-            pop_h = self._preview_popup.height()
-            x = global_pt.x() - pop_w // 2
-            y = global_pt.y() - pop_h - 6
-            screen = self.screen() or QGuiApplication.primaryScreen()
-            if screen is not None:
-                avail = screen.availableGeometry()
-                x = max(avail.left() + 4, min(x, avail.right() - pop_w - 4))
-                if y < avail.top() + 4:
-                    y = self.mapToGlobal(QPoint(0, self.height())).y() + 6
-            self._preview_popup.move(x, y)
+        if self._preview_popup is not None:
+            try:
+                if not self._preview_popup.isVisible():
+                    return
+                global_pt = self.mapToGlobal(QPoint(int(local_x), 0))
+                pop_w = self._preview_popup.width()
+                pop_h = self._preview_popup.height()
+                x = global_pt.x() - pop_w // 2
+                y = global_pt.y() - pop_h - 6
+                screen = self.screen() or QGuiApplication.primaryScreen()
+                if screen is not None:
+                    avail = screen.availableGeometry()
+                    x = max(avail.left() + 4, min(x, avail.right() - pop_w - 4))
+                    if y < avail.top() + 4:
+                        y = self.mapToGlobal(QPoint(0, self.height())).y() + 6
+                self._preview_popup.move(x, y)
+            except RuntimeError:
+                self._preview_popup = None
 
     def _hide_preview(self) -> None:
         self._preview_anchor = None
         self._preview_last_val = -1
         if self._preview_popup is not None:
-            self._preview_popup.hide()
+            try:
+                self._preview_popup.hide()
+            except RuntimeError:
+                self._preview_popup = None
 
     def setRangeLimit(self, minimum: int, maximum: int):
         minimum = max(0, int(minimum))

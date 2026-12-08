@@ -5,7 +5,7 @@ from PySide6.QtCore import Qt, QRunnable, QThreadPool, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPixmap
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
-    QLabel, QPushButton, QButtonGroup, QFileDialog
+    QLabel, QPushButton, QButtonGroup, QFileDialog, QFrame
 )
 from qfluentwidgets import (
     BodyLabel,
@@ -18,6 +18,7 @@ from qfluentwidgets import (
     PrimaryPushButton,
     ProgressBar,
     PushButton,
+    SmoothScrollArea,
     StrongBodyLabel,
     SubtitleLabel,
     Theme,
@@ -56,15 +57,15 @@ class FormatCard(QPushButton):
         self.format_key = title
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedHeight(70)
+        self.setFixedHeight(50)
 
         l = QVBoxLayout(self)
-        l.setContentsMargins(8, 6, 8, 6)
-        l.setSpacing(2)
+        l.setContentsMargins(6, 4, 6, 4)
+        l.setSpacing(1)
         l.setAlignment(Qt.AlignCenter)
 
         self.ico = IconWidget(icon, self)
-        self.ico.setFixedSize(17, 17)
+        self.ico.setFixedSize(14, 14)
         self.ico.setAttribute(Qt.WA_TransparentForMouseEvents, True)
 
         self.t_lbl = QLabel(title, self)
@@ -105,10 +106,10 @@ class FormatCard(QPushButton):
         t_color = TEXT if enabled else "rgba(255, 255, 255, 72)"
         s_color = MUTED if enabled else "rgba(255, 255, 255, 48)"
         self.t_lbl.setStyleSheet(
-            f"color:{t_color};font-family:'{FONT_UI}';font-size:13px;font-weight:700;background:transparent;border:none;"
+            f"color:{t_color};font-family:'{FONT_UI}';font-size:12px;font-weight:700;background:transparent;border:none;"
         )
         self.s_lbl.setStyleSheet(
-            f"color:{s_color};font-family:'{FONT_UI}';font-size:11px;font-weight:600;background:transparent;border:none;"
+            f"color:{s_color};font-family:'{FONT_UI}';font-size:10px;font-weight:600;background:transparent;border:none;"
         )
 
     def changeEvent(self, event):
@@ -158,6 +159,7 @@ class DownloadPage(QWidget):
         self.analyzed_meta: dict = {}
         self._video_duration_sec: int = 0
         self._syncing_range: bool = False
+        self._syncing_format_stream: bool = False
         self._storyboard_meta: dict | None = None
         self._storyboard_sheets: dict[int, QPixmap] = {}
         self._storyboard_inflight: set[tuple[int, int]] = set()
@@ -181,16 +183,27 @@ class DownloadPage(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(16)
 
-        # --- ТӨВ ХЭСЭГ ---
-        center = QVBoxLayout()
-        center.setSpacing(14)
-        root.addLayout(center, 1)
+        # --- ТӨВ ХЭСЭГ (ScrollArea-тай тул ANALYZE дуусахад картууд давхардахгүй) ---
+        self.center_scroll = SmoothScrollArea()
+        self.center_scroll.setWidgetResizable(True)
+        self.center_scroll.setFrameShape(QFrame.NoFrame)
+        self.center_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.center_scroll.setStyleSheet(
+            "QScrollArea, QWidget#downloadCenterContainer { background: transparent; border: none; }"
+        )
+        center_host = QWidget()
+        center_host.setObjectName("downloadCenterContainer")
+        center = QVBoxLayout(center_host)
+        center.setContentsMargins(0, 0, 4, 0)
+        center.setSpacing(8)
+        self.center_scroll.setWidget(center_host)
+        root.addWidget(self.center_scroll, 1)
 
         # 1. URL ОРУУЛАХ КАРТ
         url_card = NeonCard(12, True)
         ul = QVBoxLayout(url_card)
-        ul.setContentsMargins(20, 16, 20, 16)
-        ul.setSpacing(12)
+        ul.setContentsMargins(16, 10, 16, 10)
+        ul.setSpacing(8)
 
         top_hdr = QHBoxLayout()
         top_hdr.addWidget(self.label("DOWNLOAD SOURCE"))
@@ -211,14 +224,14 @@ class DownloadPage(QWidget):
         self.url_input = LineEdit()
         self.url_input.setPlaceholderText("Paste YouTube, Telegram (t.me/...), or Video URL...")
         self.url_input.setClearButtonEnabled(True)
-        self.url_input.setFixedHeight(40)
+        self.url_input.setFixedHeight(36)
 
         self.btn_paste = PushButton(FIF.PASTE, "PASTE")
-        self.btn_paste.setFixedHeight(40)
+        self.btn_paste.setFixedHeight(36)
         self.btn_paste.setCursor(Qt.PointingHandCursor)
 
         self.btn_analyze = PushButton(FIF.SEARCH, "ANALYZE")
-        self.btn_analyze.setFixedHeight(40)
+        self.btn_analyze.setFixedHeight(36)
         self.btn_analyze.setCursor(Qt.PointingHandCursor)
 
         url_row.addWidget(self.url_input, 1)
@@ -229,14 +242,15 @@ class DownloadPage(QWidget):
 
         # 2. VIDEO PREVIEW КАРТ (Thumbnail зурагтай)
         preview = NeonCard(12)
+        preview.setMaximumHeight(100)
         pl = QHBoxLayout(preview)
-        pl.setContentsMargins(20, 16, 20, 16)
-        pl.setSpacing(18)
+        pl.setContentsMargins(16, 10, 16, 10)
+        pl.setSpacing(14)
 
         self.thumb_lbl = QLabel()
         self.thumb_lbl.setAlignment(Qt.AlignCenter)
-        self.thumb_lbl.setFixedSize(214, 122)
-        self.thumb_lbl.setPixmap(FIF.VIDEO.icon(Theme.DARK, QColor(CYAN)).pixmap(34, 34))
+        self.thumb_lbl.setFixedSize(164, 76)
+        self.thumb_lbl.setPixmap(FIF.VIDEO.icon(Theme.DARK, QColor(CYAN)).pixmap(28, 28))
         self.thumb_lbl.setStyleSheet(
             "background: rgba(255, 255, 255, 8);"
             "border-radius: 10px;"
@@ -244,20 +258,21 @@ class DownloadPage(QWidget):
         )
 
         info = QVBoxLayout()
-        info.setSpacing(4)
+        info.setSpacing(2)
         self.preview_title = SubtitleLabel("VIDEO PREVIEW")
+        self.preview_title.setStyleSheet(f"color:{TEXT};font-family:'{FONT_UI}';font-size:15px;font-weight:700;background:transparent;")
         self.preview_title.setWordWrap(True)
         self.preview_sub = BodyLabel("Линкээ оруулаад ANALYZE эсвэл шууд START DOWNLOAD дарна уу.")
         self.preview_sub.setWordWrap(True)
-        self.preview_sub.setStyleSheet(f"color:{MUTED};font-size:13px;background:transparent;")
+        self.preview_sub.setStyleSheet(f"color:{MUTED};font-size:12px;background:transparent;")
 
         self.preview_meta = CaptionLabel("Platform: —   |   Duration: —   |   Quality: —   |   Size: —")
-        self.preview_meta.setStyleSheet(f"color:{CYAN};font-size:12px;font-weight:700;background:transparent;")
+        self.preview_meta.setStyleSheet(f"color:{CYAN};font-size:11px;font-weight:700;background:transparent;")
 
         info.addStretch()
         info.addWidget(self.preview_title)
         info.addWidget(self.preview_sub)
-        info.addSpacing(4)
+        info.addSpacing(2)
         info.addWidget(self.preview_meta)
         info.addStretch()
 
@@ -268,8 +283,8 @@ class DownloadPage(QWidget):
         # 3. FORMAT SELECTOR
         fmt = NeonCard(12)
         fl = QVBoxLayout(fmt)
-        fl.setContentsMargins(20, 16, 20, 16)
-        fl.setSpacing(12)
+        fl.setContentsMargins(16, 10, 16, 10)
+        fl.setSpacing(7)
 
         fmt_hdr = QHBoxLayout()
         fmt_hdr.addWidget(self.label("FORMAT SELECTOR"))
@@ -282,7 +297,7 @@ class DownloadPage(QWidget):
         fl.addLayout(fmt_hdr)
 
         grid = QGridLayout()
-        grid.setSpacing(10)
+        grid.setSpacing(6)
         self.format_group = QButtonGroup(self)
         self.format_group.setExclusive(True)
         self.format_buttons: dict[str, FormatCard] = {}
@@ -308,49 +323,39 @@ class DownloadPage(QWidget):
         fl.addLayout(grid)
         self._apply_available_heights(None)
 
-        codec_row = QHBoxLayout()
-        codec_row.setSpacing(10)
-        lbl_vcodec = CaptionLabel("Видео кодек:")
-        lbl_vcodec.setStyleSheet(f"color:{MUTED};font-size:12px;font-weight:600;background:transparent;")
-        self.video_codec_combo = ComboBox()
-        for label, data in (("Auto", "auto"), ("AV1", "av1"), ("VP9", "vp9"), ("H.264", "h264")):
-            self.video_codec_combo.addItem(label, userData=data)
-        self.video_codec_combo.setCurrentIndex(0)
-        self.video_codec_combo.setFixedWidth(134)
-        self.video_codec_combo.setToolTip(
-            "Видео урсгалын кодекийн давуу сонголт (Auto, AV1, VP9 эсвэл H.264)."
+        stream_detail_row = QHBoxLayout()
+        stream_detail_row.setSpacing(8)
+        lbl_vstream = CaptionLabel("Видео урсгал:")
+        lbl_vstream.setStyleSheet(f"color:{MUTED};font-size:12px;font-weight:600;background:transparent;")
+        self.video_stream_combo = ComboBox()
+        self.video_stream_combo.addItem("Auto (Шилдэг тохирох)", userData="")
+        self.video_stream_combo.setCurrentIndex(0)
+        self.video_stream_combo.setMinimumWidth(220)
+        self.video_stream_combo.setEnabled(False)
+        self.video_stream_combo.setToolTip(
+            "ANALYZE хийсний дараа сонгосон нягтралд тохирох видео урсгалуудыг кодек, FPS болон битрейтээр харуулна."
         )
 
-        lbl_acodec = CaptionLabel("Аудио:")
-        lbl_acodec.setStyleSheet(f"color:{MUTED};font-size:12px;font-weight:600;background:transparent;")
-        self.audio_codec_combo = ComboBox()
-        for label, data in (
-            ("Auto (AAC)", "auto"),
-            ("AAC", "aac"),
-            ("Opus (MKV)", "opus"),
-            ("Дуугүй (Skip)", "skip"),
-        ):
-            self.audio_codec_combo.addItem(label, userData=data)
-        self.audio_codec_combo.setCurrentIndex(0)
-        self.audio_codec_combo.setFixedWidth(152)
-        self.audio_codec_combo.setToolTip(
-            "Auto (AAC)/AAC нь .mp4 Movies & TV-тэй бүрэн нийцнэ; Opus (MKV) анхны Opus-аар; Дуугүй (Skip) аудиогүй татна."
+        lbl_astream = CaptionLabel("Аудио урсгал:")
+        lbl_astream.setStyleSheet(f"color:{MUTED};font-size:12px;font-weight:600;background:transparent;")
+        self.audio_stream_combo = ComboBox()
+        self.audio_stream_combo.addItem("Auto (AAC)", userData="")
+        self.audio_stream_combo.setCurrentIndex(0)
+        self.audio_stream_combo.setFixedWidth(210)
+        self.audio_stream_combo.setEnabled(False)
+        self.audio_stream_combo.setToolTip(
+            "Боломжит аудио урсгалаас битрейт, кодек эсвэл Дуугүй (Skip) горимыг сонгоно (.mp4 дээр AAC нийцтэй)."
         )
 
-        self.audio_stream_lbl = CaptionLabel("")
-        self.audio_stream_lbl.setStyleSheet(f"color:{CYAN};font-size:11px;font-weight:600;background:transparent;")
-
-        codec_row.addWidget(lbl_vcodec)
-        codec_row.addWidget(self.video_codec_combo)
-        codec_row.addSpacing(8)
-        codec_row.addWidget(lbl_acodec)
-        codec_row.addWidget(self.audio_codec_combo)
-        codec_row.addSpacing(6)
-        codec_row.addWidget(self.audio_stream_lbl, 1)
-        fl.addLayout(codec_row)
+        stream_detail_row.addWidget(lbl_vstream)
+        stream_detail_row.addWidget(self.video_stream_combo, 1)
+        stream_detail_row.addSpacing(8)
+        stream_detail_row.addWidget(lbl_astream)
+        stream_detail_row.addWidget(self.audio_stream_combo)
+        fl.addLayout(stream_detail_row)
 
         range_wrap = QVBoxLayout()
-        range_wrap.setSpacing(6)
+        range_wrap.setSpacing(4)
 
         range_top = QHBoxLayout()
         range_top.setSpacing(8)
@@ -414,16 +419,16 @@ class DownloadPage(QWidget):
         # 4. SAVE FOLDER
         folder = NeonCard(12)
         fo = QHBoxLayout(folder)
-        fo.setContentsMargins(20, 12, 20, 12)
+        fo.setContentsMargins(16, 8, 16, 8)
         fo.setSpacing(10)
 
         folder_ico = IconWidget(FIF.FOLDER, folder)
         folder_ico.setFixedSize(16, 16)
         self.folder_lbl = BodyLabel(self.save_dir)
-        self.folder_lbl.setStyleSheet(f"color:{TEXT};font-size:13px;font-weight:600;background:transparent;")
+        self.folder_lbl.setStyleSheet(f"color:{TEXT};font-size:12px;font-weight:600;background:transparent;")
 
         self.btn_browse = PushButton(FIF.FOLDER, "BROWSE")
-        self.btn_browse.setFixedHeight(36)
+        self.btn_browse.setFixedHeight(32)
         self.btn_browse.setCursor(Qt.PointingHandCursor)
 
         fo.addWidget(folder_ico)
@@ -433,18 +438,18 @@ class DownloadPage(QWidget):
 
         # 5. START / PAUSE / CANCEL BUTTONS
         ctrl_row = QHBoxLayout()
-        ctrl_row.setSpacing(12)
+        ctrl_row.setSpacing(10)
         self.btn_start = PrimaryPushButton(FIF.DOWNLOAD, "START DOWNLOAD")
-        self.btn_start.setFixedHeight(50)
+        self.btn_start.setFixedHeight(42)
         self.btn_start.setCursor(Qt.PointingHandCursor)
 
         self.btn_pause = PushButton(FIF.PAUSE, "PAUSE")
-        self.btn_pause.setFixedHeight(50)
+        self.btn_pause.setFixedHeight(42)
         self.btn_pause.setCursor(Qt.PointingHandCursor)
         self.btn_pause.setVisible(False)
 
         self.btn_cancel = PushButton(FIF.CLOSE, "CANCEL")
-        self.btn_cancel.setFixedHeight(50)
+        self.btn_cancel.setFixedHeight(42)
         self.btn_cancel.setCursor(Qt.PointingHandCursor)
         self.btn_cancel.setVisible(False)
 
@@ -452,6 +457,7 @@ class DownloadPage(QWidget):
         ctrl_row.addWidget(self.btn_pause)
         ctrl_row.addWidget(self.btn_cancel)
         center.addLayout(ctrl_row)
+        center.addStretch()
 
         # --- БАРУУН ХЭСЭГ ---
         right = QVBoxLayout()
@@ -538,7 +544,8 @@ class DownloadPage(QWidget):
         self.btn_cancel.clicked.connect(self._on_cancel_clicked)
         self.cookie_combo.currentTextChanged.connect(self._on_cookie_changed)
         self.url_input.textChanged.connect(self._on_url_changed)
-        self.format_group.buttonClicked.connect(lambda _b: self._sync_codec_controls())
+        self.format_group.buttonClicked.connect(self._on_format_card_clicked)
+        self.video_stream_combo.currentIndexChanged.connect(self._on_video_stream_changed)
         self.chk_time_range.stateChanged.connect(self._sync_time_range_inputs)
         self.range_slider.rangeChanged.connect(self._on_range_slider_changed)
         self.range_start_edit.textChanged.connect(self._on_range_text_edited)
@@ -569,127 +576,144 @@ class DownloadPage(QWidget):
         return getattr(btn, "format_key", "BEST")
 
     def _selected_video_codec(self) -> str:
-        data = self.video_codec_combo.currentData()
-        if data in ("auto", "av1", "vp9", "h264"):
-            return data
-        txt = self.video_codec_combo.currentText()
-        if txt.startswith("AV1"):
-            return "av1"
-        if txt.startswith("VP9"):
-            return "vp9"
-        if txt.startswith("H.264"):
-            return "h264"
+        vid_id = self._selected_video_format_id()
+        if not vid_id:
+            return "auto"
+        for st in (self.analyzed_meta or {}).get("video_streams") or []:
+            if st.get("format_id") == vid_id:
+                fam = str(st.get("vcodec") or "").lower()
+                return fam if fam in ("av1", "vp9", "h264") else "auto"
         return "auto"
 
     def _selected_audio_codec(self) -> str:
-        data = self.audio_codec_combo.currentData()
-        if data in ("auto", "aac", "opus", "skip"):
-            return data
-        txt = self.audio_codec_combo.currentText()
-        if txt.startswith("AAC"):
-            return "aac"
-        if txt.startswith("Opus"):
-            return "opus"
-        if "Skip" in txt or "Дуугүй" in txt:
+        if str(self.audio_stream_combo.currentData() or "") == "__skip__":
             return "skip"
         return "auto"
 
     def _sync_codec_controls(self):
         fmt = self._selected_format()
         is_audio_only = fmt in ("MP3", "MP3 HQ")
-        self.video_codec_combo.setEnabled(not is_audio_only)
-        self.audio_codec_combo.setEnabled(not is_audio_only)
         self.chk_premiere_h264.setEnabled(not is_audio_only)
-        if is_audio_only:
-            self.audio_stream_lbl.setText("MP3 хөрвүүлэлт")
+        self._refresh_stream_dropdowns()
+
+    def _on_format_card_clicked(self, btn):
+        if self._syncing_format_stream:
             return
+        fmt = getattr(btn, "format_key", "") or self._selected_format()
+        self._syncing_format_stream = True
+        try:
+            if fmt not in ("MP3", "MP3 HQ"):
+                self.video_stream_combo.blockSignals(True)
+                self.video_stream_combo.setCurrentIndex(0)
+                self.video_stream_combo.blockSignals(False)
+            self._sync_codec_controls()
+        finally:
+            self._syncing_format_stream = False
 
-        codec_items = ((1, "av1", "AV1"), (2, "vp9", "VP9"), (3, "h264", "H.264"))
-        height_vcodecs = (self.analyzed_meta or {}).get("height_vcodecs") or {}
-        supported: list[str] | None = None
-        tier_label = fmt
-        if height_vcodecs:
+    def _on_video_stream_changed(self, _index: int = 0):
+        if self._syncing_format_stream:
+            return
+        if self._selected_format() in ("MP3", "MP3 HQ"):
+            return
+        vid_id = self._selected_video_format_id()
+        if not vid_id:
+            return
+        matched = next(
+            (s for s in ((self.analyzed_meta or {}).get("video_streams") or []) if s.get("format_id") == vid_id),
+            None,
+        )
+        if not matched:
+            return
+        tier = int(matched.get("tier") or 0)
+        if tier <= 0:
+            return
+        target_btn = self.format_buttons.get(f"{tier}p")
+        if target_btn is not None and target_btn.isEnabled() and not target_btn.isChecked():
+            self._syncing_format_stream = True
+            try:
+                target_btn.setChecked(True)
+                self._sync_codec_controls()
+            finally:
+                self._syncing_format_stream = False
+
+    def _selected_video_format_id(self) -> str:
+        return str(self.video_stream_combo.currentData() or "").strip()
+
+    def _selected_audio_format_id(self) -> str:
+        val = str(self.audio_stream_combo.currentData() or "").strip()
+        return "" if val == "__skip__" else val
+
+    def _refresh_stream_dropdowns(self):
+        fmt = self._selected_format()
+        is_audio_only = fmt in ("MP3", "MP3 HQ")
+        meta = self.analyzed_meta or {}
+        v_streams = list(meta.get("video_streams") or [])
+        a_streams = list(meta.get("audio_streams") or [])
+
+        # 1. Video stream dropdown synced to selected resolution tier (disabled on MP3 / before analyze)
+        prev_vid = self._selected_video_format_id()
+        self.video_stream_combo.blockSignals(True)
+        self.video_stream_combo.clear()
+        self.video_stream_combo.addItem("Auto (Шилдэг тохирох)", userData="")
+        if is_audio_only or not v_streams:
+            self.video_stream_combo.setCurrentIndex(0)
+            self.video_stream_combo.setEnabled(False)
+        else:
+            filtered_v = v_streams
             if fmt.endswith("p"):
-                supported = height_vcodecs.get(fmt[:-1])
-            elif fmt == "BEST":
-                avail = (self.analyzed_meta or {}).get("available_heights") or []
-                if avail:
-                    top_h = max(int(h) for h in avail)
-                    tier_label = f"{top_h}p"
-                    supported = height_vcodecs.get(str(top_h)) or height_vcodecs.get("all")
-                else:
-                    supported = height_vcodecs.get("all")
+                try:
+                    target_h = int(fmt[:-1])
+                except ValueError:
+                    target_h = 0
+                if target_h > 0:
+                    exact_tier = [s for s in filtered_v if int(s.get("tier") or 0) == target_h]
+                    filtered_v = exact_tier if exact_tier else [
+                        s for s in filtered_v if int(s.get("height") or 0) <= target_h
+                    ]
 
-        allowed = set(supported) if isinstance(supported, list) and len(supported) > 0 else None
-        prev_idx = self.video_codec_combo.currentIndex()
-        prev_label = codec_items[prev_idx - 1][2] if 1 <= prev_idx <= len(codec_items) else self.video_codec_combo.currentText()
+            reselect_idx = 0
+            for idx, st in enumerate(filtered_v, start=1):
+                self.video_stream_combo.addItem(st["label"], userData=st["format_id"])
+                if prev_vid and st["format_id"] == prev_vid:
+                    reselect_idx = idx
+            self.video_stream_combo.setCurrentIndex(reselect_idx)
+            self.video_stream_combo.setEnabled(True)
+        self.video_stream_combo.blockSignals(False)
 
-        self.video_codec_combo.setItemEnabled(0, True)
-        self.video_codec_combo.setItemText(0, "Auto")
-        for idx, fam, label in codec_items:
-            can_use = True if allowed is None else (fam in allowed)
-            self.video_codec_combo.setItemEnabled(idx, can_use)
-            self.video_codec_combo.setItemText(idx, label if can_use else f"{label} (байхгүй)")
+        # 2. Audio stream dropdown synced to source audio availability & MP3 mode
+        prev_aud = str(self.audio_stream_combo.currentData() or "").strip()
+        audio_info = meta.get("audio_info") or {}
+        has_audio = bool(audio_info.get("has_audio", True)) if audio_info else True
 
-        if allowed is not None:
-            avail_names = ", ".join(lbl for _i, f, lbl in codec_items if f in allowed)
-            self.video_codec_combo.setToolTip(
-                f"{tier_label} нягтрал дээр боломжтой кодекүүд: {avail_names} (Auto = хамгийн тохиромжтой нь)."
-            )
-            if prev_idx > 0 and not self.video_codec_combo.items[prev_idx].isEnabled:
-                self.video_codec_combo.setCurrentIndex(0)
-                logger.info(
-                    "DownloadPage auto-switched video_codec from %s to Auto (%s only supports %s)",
-                    prev_label,
-                    tier_label,
-                    avail_names,
-                )
-                if (self.analyzed_meta or {}).get("ok") and self.current_task_id is None:
-                    self.preview_sub.setStyleSheet(f"color:{ORANGE};font-size:12px;background:transparent;")
-                    self.preview_sub.setText(
-                        f"{tier_label} дээр {prev_label} урсгал байхгүй ({avail_names}) тул кодекийг Auto болголоо."
-                    )
-        else:
-            self.video_codec_combo.setToolTip(
-                "Видео урсгалын кодекийн давуу сонголт (Auto, AV1, VP9 эсвэл H.264)."
-            )
-
-        # Sync audio stream info and Opus availability
-        audio_info = (self.analyzed_meta or {}).get("audio_info") or {}
-        if audio_info:
-            summary = audio_info.get("summary") or ""
-            has_audio = bool(audio_info.get("has_audio", True))
-            acodecs = set(audio_info.get("acodecs") or [])
-            self.audio_stream_lbl.setText(f"Эх урсгал: {summary}" if summary else "")
-            if not has_audio:
-                for a_idx, a_txt in ((0, "Auto (байхгүй)"), (1, "AAC (байхгүй)"), (2, "Opus (байхгүй)")):
-                    self.audio_codec_combo.setItemEnabled(a_idx, False)
-                    self.audio_codec_combo.setItemText(a_idx, a_txt)
-                self.audio_codec_combo.setItemEnabled(3, True)
-                self.audio_codec_combo.setCurrentIndex(3)
-                self.audio_codec_combo.setToolTip("Энэ видео аудио урсгалгүй (Video only) байна.")
+        self.audio_stream_combo.blockSignals(True)
+        self.audio_stream_combo.clear()
+        if not has_audio:
+            self.audio_stream_combo.addItem("Дуугүй (Video only)", userData="__skip__")
+            self.audio_stream_combo.setCurrentIndex(0)
+            self.audio_stream_combo.setEnabled(False)
+        elif not a_streams:
+            self.audio_stream_combo.addItem("Auto (MP3)" if is_audio_only else "Auto (AAC)", userData="")
+            if not is_audio_only and meta.get("ok"):
+                self.audio_stream_combo.addItem("Дуугүй (Skip)", userData="__skip__")
+                self.audio_stream_combo.setCurrentIndex(1 if prev_aud == "__skip__" else 0)
+                self.audio_stream_combo.setEnabled(True)
             else:
-                self.audio_codec_combo.setItemEnabled(0, True)
-                self.audio_codec_combo.setItemText(0, "Auto (AAC)")
-                self.audio_codec_combo.setItemEnabled(1, True)
-                self.audio_codec_combo.setItemText(1, "AAC")
-                has_opus = "opus" in acodecs if acodecs else True
-                self.audio_codec_combo.setItemEnabled(2, has_opus)
-                self.audio_codec_combo.setItemText(2, "Opus (MKV)" if has_opus else "Opus (байхгүй)")
-                self.audio_codec_combo.setItemEnabled(3, True)
-                if self.audio_codec_combo.currentIndex() == 2 and not has_opus:
-                    self.audio_codec_combo.setCurrentIndex(0)
-                self.audio_codec_combo.setToolTip(
-                    f"Эх аудио: {summary}. Auto (AAC)/AAC нь .mp4 Movies & TV-тэй бүрэн нийцнэ; Дуугүй (Skip) аудиогүй татна."
-                )
+                self.audio_stream_combo.setCurrentIndex(0)
+                self.audio_stream_combo.setEnabled(False)
         else:
-            self.audio_stream_lbl.setText("")
-            for a_idx, a_txt in ((0, "Auto (AAC)"), (1, "AAC"), (2, "Opus (MKV)"), (3, "Дуугүй (Skip)")):
-                self.audio_codec_combo.setItemEnabled(a_idx, True)
-                self.audio_codec_combo.setItemText(a_idx, a_txt)
-            self.audio_codec_combo.setToolTip(
-                "Auto (AAC)/AAC нь .mp4 Movies & TV-тэй бүрэн нийцнэ; Opus (MKV) анхны Opus-аар; Дуугүй (Skip) аудиогүй татна."
-            )
+            self.audio_stream_combo.addItem("Auto (MP3)" if is_audio_only else "Auto (AAC)", userData="")
+            reselect_a = 0
+            for idx, st in enumerate(a_streams, start=1):
+                self.audio_stream_combo.addItem(st["label"], userData=st["format_id"])
+                if prev_aud and st["format_id"] == prev_aud:
+                    reselect_a = idx
+            if not is_audio_only:
+                self.audio_stream_combo.addItem("Дуугүй (Skip)", userData="__skip__")
+                if prev_aud == "__skip__":
+                    reselect_a = self.audio_stream_combo.count() - 1
+            self.audio_stream_combo.setCurrentIndex(reselect_a)
+            self.audio_stream_combo.setEnabled(True)
+        self.audio_stream_combo.blockSignals(False)
 
     def _reset_preview_state(self):
         self._storyboard_gen += 1
@@ -942,7 +966,7 @@ class DownloadPage(QWidget):
                 pix = QPixmap()
                 if pix.loadFromData(img_bytes):
                     thumb_pm = pix
-                    scaled = pix.scaled(214, 122, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+                    scaled = pix.scaled(164, 76, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
                     self.thumb_lbl.setPixmap(scaled)
                     self.thumb_lbl.setText("")
 
@@ -985,13 +1009,17 @@ class DownloadPage(QWidget):
             time_range=time_range,
             video_codec=self._selected_video_codec(),
             audio_codec=self._selected_audio_codec(),
+            video_format_id=self._selected_video_format_id(),
+            audio_format_id=self._selected_audio_format_id(),
         )
         logger.info(
-            "DownloadPage queuing task [%s]: format=%s vcodec=%s acodec=%s premiere_h264=%s time_range=%r save_dir=%s url=%s",
+            "DownloadPage queuing task [%s]: format=%s vcodec=%s acodec=%s vfmt=%s afmt=%s premiere_h264=%s time_range=%r save_dir=%s url=%s",
             task.task_id,
             task.format_code,
             task.video_codec,
             task.audio_codec,
+            task.video_format_id or "-",
+            task.audio_format_id or "-",
             task.premiere_h264,
             task.time_range,
             task.save_dir,

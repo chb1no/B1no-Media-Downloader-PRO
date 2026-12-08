@@ -48,3 +48,5 @@ class DownloadTask:
     time_range: str = ""
     video_codec: str = "auto"
     audio_codec: str = "auto"
+    video_format_id: str = ""
+    audio_format_id: str = ""

@@ -4,7 +4,8 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QRunnable, QThreadPool, QTimer, Signal
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFileDialog,
@@ -41,6 +42,7 @@ from core.ffmpeg_tools import (
     MODE_REMUX_MP4,
     MODE_TRIM_COPY,
     build_ffmpeg_command,
+    extract_preview_frame,
     find_ffmpeg_exe,
     format_timecode,
     get_nvenc_error,
@@ -51,6 +53,7 @@ from core.ffmpeg_tools import (
 )
 from ui.theme import CYAN, FONT_UI, GREEN, MUTED, ORANGE, RED, TEXT
 from widgets.neon_widgets import NeonCard
+from widgets.range_slider import RangeSlider
 
 SUPPORTED_VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".ts", ".avi"}
 
@@ -87,18 +90,18 @@ class _ModeCard(QPushButton):
         self.mode_key = mode_key
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
-        self.setMinimumHeight(88)
+        self.setMinimumHeight(64)
 
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(14, 10, 14, 10)
-        lay.setSpacing(12)
+        lay.setContentsMargins(12, 7, 12, 7)
+        lay.setSpacing(10)
 
         ico = IconWidget(icon, self)
-        ico.setFixedSize(22, 22)
+        ico.setFixedSize(18, 18)
         ico.setAttribute(Qt.WA_TransparentForMouseEvents, True)
 
         col = QVBoxLayout()
-        col.setSpacing(3)
+        col.setSpacing(2)
         t_lbl = QLabel(title, self)
         t_lbl.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         t_lbl.setStyleSheet(
@@ -134,8 +137,30 @@ class _ModeCard(QPushButton):
         """)
 
 
+class _LocalFrameWorker(QRunnable):
+    """Extract a single local video preview frame off the UI thread."""
+
+    def __init__(self, gen_id: int, bucket_sec: int, ffmpeg_exe: str, file_path: Path, seek_sec: float, callback):
+        super().__init__()
+        self.gen_id = gen_id
+        self.bucket_sec = bucket_sec
+        self.ffmpeg_exe = ffmpeg_exe
+        self.file_path = file_path
+        self.seek_sec = seek_sec
+        self.callback = callback
+
+    def run(self):
+        data = extract_preview_frame(self.ffmpeg_exe, self.file_path, self.seek_sec) or b""
+        try:
+            self.callback(self.gen_id, self.bucket_sec, data)
+        except Exception:
+            pass
+
+
 class ConverterPage(QWidget):
     """Media Studio: H.264 converter (NVENC/CPU), lossless trimmer, resolution scaler, MP4 remuxer, MP3 extractor."""
+
+    _preview_frame_ready = Signal(int, int, bytes)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -148,6 +173,16 @@ class ConverterPage(QWidget):
         self._worker: Optional[FFmpegWorkerThread] = None
         self._nvenc_supported = is_nvenc_available()
         self._nvenc_user_pref = self._nvenc_supported
+        self._media_duration_sec: int = 0
+        self._syncing_range: bool = False
+        self._frame_gen: int = 0
+        self._frame_cache: dict[int, QPixmap] = {}
+        self._frame_inflight: set[tuple[int, int]] = set()
+        self._pending_preview_sec: Optional[int] = None
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.setInterval(75)
+        self._preview_timer.timeout.connect(self._dispatch_pending_frame)
 
         self._build_ui()
         self._connect_signals()
@@ -165,18 +200,18 @@ class ConverterPage(QWidget):
         tile.setBorderRadius(10)
         tile.setClickEnabled(False)
         tl = QHBoxLayout(tile)
-        tl.setContentsMargins(14, 10, 14, 10)
-        tl.setSpacing(10)
+        tl.setContentsMargins(12, 6, 12, 6)
+        tl.setSpacing(8)
 
         w_ico = IconWidget(icon, tile)
-        w_ico.setFixedSize(18, 18)
+        w_ico.setFixedSize(16, 16)
 
         col = QVBoxLayout()
-        col.setSpacing(1)
+        col.setSpacing(0)
         cap = CaptionLabel(title, tile)
-        cap.setStyleSheet(f"color:{MUTED};font-size:11px;background:transparent;")
+        cap.setStyleSheet(f"color:{MUTED};font-size:10px;background:transparent;")
         val = StrongBodyLabel(initial, tile)
-        val.setStyleSheet(f"color:{TEXT};font-size:13px;font-weight:700;background:transparent;")
+        val.setStyleSheet(f"color:{TEXT};font-size:12px;font-weight:700;background:transparent;")
         col.addWidget(cap)
         col.addWidget(val)
 
@@ -196,15 +231,15 @@ class ConverterPage(QWidget):
         body = QWidget()
         body.setStyleSheet("background:transparent;")
         root = QVBoxLayout(body)
-        root.setContentsMargins(0, 0, 6, 8)
-        root.setSpacing(14)
+        root.setContentsMargins(0, 0, 4, 4)
+        root.setSpacing(8)
         scroll.setWidget(body)
 
         # 1. File picker + media metadata card
         file_card = NeonCard(12, True)
         fl = QVBoxLayout(file_card)
-        fl.setContentsMargins(20, 16, 20, 16)
-        fl.setSpacing(12)
+        fl.setContentsMargins(16, 10, 16, 10)
+        fl.setSpacing(7)
 
         hdr = QHBoxLayout()
         hdr.addWidget(self._section_label("MEDIA STUDIO • CONVERTER & TRIMMER"))
@@ -224,10 +259,10 @@ class ConverterPage(QWidget):
         self.file_path_edit.setPlaceholderText(
             "Энд видео файл чирж тавих (.mp4, .mkv, .webm, .mov, .ts, .avi) эсвэл 'Файл сонгох' дарна уу..."
         )
-        self.file_path_edit.setFixedHeight(40)
+        self.file_path_edit.setFixedHeight(34)
 
         self.btn_pick_file = PrimaryPushButton(FIF.FOLDER, "Файл сонгох")
-        self.btn_pick_file.setFixedHeight(40)
+        self.btn_pick_file.setFixedHeight(34)
         self.btn_pick_file.setCursor(Qt.PointingHandCursor)
 
         pick_row.addWidget(self.file_path_edit, 1)
@@ -235,7 +270,7 @@ class ConverterPage(QWidget):
         fl.addLayout(pick_row)
 
         meta_grid = QGridLayout()
-        meta_grid.setSpacing(10)
+        meta_grid.setSpacing(8)
         t_dur, self.lbl_duration = self._meta_tile(FIF.STOP_WATCH, "Нийт урт (Duration)")
         t_res, self.lbl_resolution = self._meta_tile(FIF.VIDEO, "Нягтрал (Resolution)")
         t_cod, self.lbl_codecs = self._meta_tile(FIF.MEDIA, "Кодек (Video / Audio)")
@@ -246,23 +281,33 @@ class ConverterPage(QWidget):
 
         self.codec_hint_lbl = CaptionLabel("Видео файл сонгосноор кодек болон хугацааны мэдээлэл гарч ирнэ.")
         self.codec_hint_lbl.setWordWrap(True)
-        self.codec_hint_lbl.setStyleSheet(f"color:{MUTED};font-size:12px;background:transparent;")
+        self.codec_hint_lbl.setStyleSheet(f"color:{MUTED};font-size:11px;background:transparent;")
         fl.addWidget(self.codec_hint_lbl)
         root.addWidget(file_card)
 
         # 2. Trim + Resolution Scaling card
         trim_card = NeonCard(12)
         trl = QVBoxLayout(trim_card)
-        trl.setContentsMargins(20, 16, 20, 16)
-        trl.setSpacing(12)
+        trl.setContentsMargins(16, 10, 16, 10)
+        trl.setSpacing(7)
 
         trim_hdr = QHBoxLayout()
         trim_hdr.addWidget(self._section_label("ЦАГААР ТАЙРАХ & НЯГТРАЛ СОНГОХ"))
+        trim_hdr.addSpacing(12)
+        self.trim_duration_lbl = CaptionLabel("Урт: —")
+        self.trim_duration_lbl.setStyleSheet(f"color:{CYAN};font-size:12px;font-weight:700;background:transparent;")
+        trim_hdr.addWidget(self.trim_duration_lbl)
         trim_hdr.addStretch()
         self.chk_full_video = CheckBox("Бүтнээр нь (Тайрахгүй)")
         self.chk_full_video.setChecked(True)
         trim_hdr.addWidget(self.chk_full_video)
         trl.addLayout(trim_hdr)
+
+        self.range_slider = RangeSlider()
+        self.range_slider.setRangeLimit(0, 0)
+        self.range_slider.setVisible(False)
+        self.range_slider.setEnabled(False)
+        trl.addWidget(self.range_slider)
 
         time_row = QHBoxLayout()
         time_row.setSpacing(12)
@@ -273,7 +318,7 @@ class ConverterPage(QWidget):
         self.start_edit = LineEdit()
         self.start_edit.setText("00:00:00")
         self.start_edit.setPlaceholderText("00:00:00")
-        self.start_edit.setFixedHeight(36)
+        self.start_edit.setFixedHeight(32)
         start_col.addWidget(self.start_edit)
 
         end_col = QVBoxLayout()
@@ -282,7 +327,7 @@ class ConverterPage(QWidget):
         self.end_edit = LineEdit()
         self.end_edit.setText("00:00:00")
         self.end_edit.setPlaceholderText("00:00:00")
-        self.end_edit.setFixedHeight(36)
+        self.end_edit.setFixedHeight(32)
         end_col.addWidget(self.end_edit)
 
         res_col = QVBoxLayout()
@@ -293,16 +338,16 @@ class ConverterPage(QWidget):
         self.resolution_combo = ComboBox()
         self.resolution_combo.addItems([label for label, _dims in RESOLUTION_PRESETS])
         self.resolution_combo.setCurrentIndex(0)
-        self.resolution_combo.setFixedHeight(36)
+        self.resolution_combo.setFixedHeight(32)
 
         self.custom_width_edit = LineEdit()
         self.custom_width_edit.setPlaceholderText("1280")
-        self.custom_width_edit.setFixedSize(78, 36)
+        self.custom_width_edit.setFixedSize(78, 32)
         self.custom_x_lbl = CaptionLabel("x")
         self.custom_x_lbl.setStyleSheet(f"color:{MUTED};font-weight:700;background:transparent;")
         self.custom_height_edit = LineEdit()
         self.custom_height_edit.setPlaceholderText("720")
-        self.custom_height_edit.setFixedSize(78, 36)
+        self.custom_height_edit.setFixedSize(78, 32)
 
         res_row.addWidget(self.resolution_combo, 1)
         res_row.addWidget(self.custom_width_edit)
@@ -325,12 +370,12 @@ class ConverterPage(QWidget):
         # 3. Convert / Remux mode selector + GPU + Output Folder + Progress card
         mode_card = NeonCard(12)
         ml = QVBoxLayout(mode_card)
-        ml.setContentsMargins(20, 16, 20, 16)
-        ml.setSpacing(12)
+        ml.setContentsMargins(16, 10, 16, 10)
+        ml.setSpacing(7)
         ml.addWidget(self._section_label("ХӨРВҮҮЛЭХ & ХАЙЧЛАХ ГОРИМ"))
 
         mode_grid = QGridLayout()
-        mode_grid.setSpacing(10)
+        mode_grid.setSpacing(6)
         self.mode_group = QButtonGroup(self)
         self.mode_group.setExclusive(True)
 
@@ -404,10 +449,10 @@ class ConverterPage(QWidget):
         self.output_dir_edit = LineEdit()
         self.output_dir_edit.setReadOnly(True)
         self.output_dir_edit.setPlaceholderText("Хадгалах хавтас (анхдагчаар эх файлын хавтсыг авна)...")
-        self.output_dir_edit.setFixedHeight(38)
+        self.output_dir_edit.setFixedHeight(32)
 
         self.btn_pick_output = PushButton(FIF.FOLDER, "Хавтас сонгох")
-        self.btn_pick_output.setFixedHeight(38)
+        self.btn_pick_output.setFixedHeight(32)
         self.btn_pick_output.setCursor(Qt.PointingHandCursor)
 
         out_row.addWidget(self.output_dir_edit, 1)
@@ -416,9 +461,9 @@ class ConverterPage(QWidget):
 
         prog_hdr = QHBoxLayout()
         self.status_lbl = BodyLabel("Бэлэн")
-        self.status_lbl.setStyleSheet(f"color:{TEXT};font-size:13px;font-weight:600;background:transparent;")
+        self.status_lbl.setStyleSheet(f"color:{TEXT};font-size:12px;font-weight:600;background:transparent;")
         self.pct_lbl = StrongBodyLabel("0%")
-        self.pct_lbl.setStyleSheet(f"color:{CYAN};font-size:13px;font-weight:700;background:transparent;")
+        self.pct_lbl.setStyleSheet(f"color:{CYAN};font-size:12px;font-weight:700;background:transparent;")
         prog_hdr.addWidget(self.status_lbl, 1)
         prog_hdr.addWidget(self.pct_lbl)
         ml.addLayout(prog_hdr)
@@ -431,16 +476,16 @@ class ConverterPage(QWidget):
         act_row = QHBoxLayout()
         act_row.setSpacing(10)
         self.btn_start = PrimaryPushButton(FIF.PLAY, "ЭХЛҮҮЛЭХ")
-        self.btn_start.setFixedHeight(44)
+        self.btn_start.setFixedHeight(42)
         self.btn_start.setCursor(Qt.PointingHandCursor)
 
         self.btn_cancel = PushButton(FIF.CLOSE, "ЦУЦЛАХ")
-        self.btn_cancel.setFixedHeight(44)
+        self.btn_cancel.setFixedHeight(42)
         self.btn_cancel.setCursor(Qt.PointingHandCursor)
         self.btn_cancel.setVisible(False)
 
         self.btn_open_folder = PushButton(FIF.FOLDER, "Хавтсанд нээх")
-        self.btn_open_folder.setFixedHeight(44)
+        self.btn_open_folder.setFixedHeight(42)
         self.btn_open_folder.setCursor(Qt.PointingHandCursor)
         self.btn_open_folder.setEnabled(False)
 
@@ -459,6 +504,10 @@ class ConverterPage(QWidget):
         self.btn_pick_file.clicked.connect(self._on_pick_file)
         self.btn_pick_output.clicked.connect(self._on_pick_output_folder)
         self.chk_full_video.stateChanged.connect(lambda _s: self._sync_trim_inputs())
+        self.range_slider.rangeChanged.connect(self._on_range_slider_changed)
+        self.start_edit.textChanged.connect(self._on_range_text_edited)
+        self.end_edit.textChanged.connect(self._on_range_text_edited)
+        self._preview_frame_ready.connect(self._on_preview_frame_ready)
         self.chk_nvenc.stateChanged.connect(self._on_nvenc_toggled)
         self.resolution_combo.currentIndexChanged.connect(lambda _i: self._sync_resolution_inputs())
         self.mode_group.buttonClicked.connect(self._on_mode_changed)
@@ -493,10 +542,145 @@ class ConverterPage(QWidget):
                 return None, None, True
         return dims[0], dims[1], False
 
+    @staticmethod
+    def _format_clip_duration(seconds: float) -> str:
+        total = max(0, int(round(seconds or 0)))
+        h, rem = divmod(total, 3600)
+        m, s = divmod(rem, 60)
+        return f"{h:02d}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+    def _update_trim_duration_label(self):
+        full_dur = float(self.media_info.get("duration_sec") or self._media_duration_sec or 0.0)
+        if self.chk_full_video.isChecked():
+            if full_dur > 0:
+                self.trim_duration_lbl.setStyleSheet(f"color:{CYAN};font-size:12px;font-weight:700;background:transparent;")
+                self.trim_duration_lbl.setText(f"Урт: {self._format_clip_duration(full_dur)} (Бүтнээр нь)")
+            else:
+                self.trim_duration_lbl.setStyleSheet(f"color:{MUTED};font-size:12px;font-weight:600;background:transparent;")
+                self.trim_duration_lbl.setText("Урт: —")
+            return
+
+        start_val = parse_timecode(self.start_edit.text().strip())
+        end_val = parse_timecode(self.end_edit.text().strip())
+        if start_val is None or end_val is None:
+            self.trim_duration_lbl.setStyleSheet(f"color:{ORANGE};font-size:12px;font-weight:600;background:transparent;")
+            self.trim_duration_lbl.setText("Урт: —")
+            return
+
+        diff = max(0.0, end_val - start_val)
+        col = CYAN if end_val > start_val else ORANGE
+        self.trim_duration_lbl.setStyleSheet(f"color:{col};font-size:12px;font-weight:700;background:transparent;")
+        self.trim_duration_lbl.setText(f"Урт: {self._format_clip_duration(diff)}")
+
     def _sync_trim_inputs(self):
         trim_active = not self.chk_full_video.isChecked()
         self.start_edit.setEnabled(trim_active)
         self.end_edit.setEnabled(trim_active)
+        if self._media_duration_sec > 0:
+            self.range_slider.setEnabled(True)
+        self._update_trim_duration_label()
+
+    def _on_range_slider_changed(self, start_sec: int, end_sec: int):
+        if self._syncing_range:
+            return
+        self._syncing_range = True
+        try:
+            if self.chk_full_video.isChecked() and (start_sec > 0 or end_sec < self._media_duration_sec):
+                self.chk_full_video.setChecked(False)
+            self.start_edit.setText(format_timecode(start_sec))
+            self.end_edit.setText(format_timecode(end_sec))
+        finally:
+            self._syncing_range = False
+        self._update_trim_duration_label()
+
+    def _on_range_text_edited(self, _text: str = ""):
+        self._update_trim_duration_label()
+        if self._syncing_range or self._media_duration_sec <= 0:
+            return
+        start_val = parse_timecode(self.start_edit.text().strip())
+        end_val = parse_timecode(self.end_edit.text().strip())
+        if start_val is None or end_val is None:
+            return
+        lo = max(0, min(int(round(start_val)), self._media_duration_sec))
+        hi = max(lo, min(int(round(end_val)), self._media_duration_sec))
+        self._syncing_range = True
+        try:
+            self.range_slider.setRangeValues(lo, hi, emit=False)
+        finally:
+            self._syncing_range = False
+
+    def _reset_frame_preview_state(self):
+        self._preview_timer.stop()
+        self._frame_gen += 1
+        self._frame_cache.clear()
+        self._frame_inflight.clear()
+        self._pending_preview_sec = None
+        self.range_slider.setPreviewProvider(None)
+
+    def _quantize_preview_sec(self, sec: int) -> int:
+        dur = max(0, self._media_duration_sec)
+        if dur <= 0:
+            return 0
+        step = max(1, dur // 180)
+        clamped = max(0, min(int(sec), dur))
+        return (clamped // step) * step
+
+    def _launch_frame_worker(self, bucket_sec: int):
+        if self.current_file is None or not self.current_file.exists():
+            return
+        ffmpeg_exe = find_ffmpeg_exe()
+        if not ffmpeg_exe:
+            return
+        key = (self._frame_gen, bucket_sec)
+        if bucket_sec in self._frame_cache or key in self._frame_inflight:
+            return
+        self._frame_inflight.add(key)
+        full_dur = float(self.media_info.get("duration_sec") or self._media_duration_sec or 0.0)
+        seek_ts = float(bucket_sec)
+        if full_dur > 0.6 and seek_ts >= full_dur - 0.3:
+            seek_ts = max(0.0, full_dur - 0.5)
+        worker = _LocalFrameWorker(
+            self._frame_gen,
+            bucket_sec,
+            ffmpeg_exe,
+            self.current_file,
+            seek_ts,
+            self._preview_frame_ready.emit,
+        )
+        QThreadPool.globalInstance().start(worker)
+
+    def _dispatch_pending_frame(self):
+        if self._pending_preview_sec is None:
+            return
+        target = self._pending_preview_sec
+        self._pending_preview_sec = None
+        self._launch_frame_worker(target)
+
+    def _on_preview_frame_ready(self, gen_id: int, bucket_sec: int, raw: bytes):
+        self._frame_inflight.discard((gen_id, bucket_sec))
+        if gen_id != self._frame_gen or not raw:
+            return
+        pm = QPixmap()
+        if pm.loadFromData(raw) and not pm.isNull():
+            if len(self._frame_cache) >= 120:
+                oldest = next(iter(self._frame_cache))
+                self._frame_cache.pop(oldest, None)
+            self._frame_cache[bucket_sec] = pm
+            self.range_slider.refreshPreview()
+
+    def _provide_frame_preview(self, sec: int) -> Optional[QPixmap]:
+        if self.current_file is None or self._media_duration_sec <= 0:
+            return None
+        q_sec = self._quantize_preview_sec(sec)
+        cached = self._frame_cache.get(q_sec)
+        if cached is not None and not cached.isNull():
+            return cached
+        self._pending_preview_sec = q_sec
+        self._preview_timer.start()
+        if self._frame_cache:
+            nearest_k = min(self._frame_cache, key=lambda k: abs(k - q_sec))
+            return self._frame_cache[nearest_k]
+        return None
 
     def _sync_resolution_inputs(self):
         mode = self._selected_mode()
@@ -596,21 +780,46 @@ class ConverterPage(QWidget):
 
         meta = probe_media(path)
         self.media_info = meta
+        self._reset_frame_preview_state()
         if meta.get("ok"):
             dur_text = meta.get("duration_text") or "00:00:00"
+            dur_sec = float(meta.get("duration_sec") or 0.0)
+            self._media_duration_sec = max(1, int(round(dur_sec))) if dur_sec > 0 else 0
             self.lbl_duration.setText(dur_text)
             self.lbl_resolution.setText(meta.get("resolution") or "—")
             vcodec = meta.get("vcodec") or "—"
             acodec = meta.get("acodec") or "—"
             self.lbl_codecs.setText(f"{vcodec} / {acodec}")
-            self.start_edit.setText("00:00:00")
-            self.end_edit.setText(dur_text)
+            self._syncing_range = True
+            try:
+                self.start_edit.setText("00:00:00")
+                self.end_edit.setText(dur_text)
+                if self._media_duration_sec > 0:
+                    self.range_slider.setRangeLimit(0, self._media_duration_sec)
+                    self.range_slider.setRangeValues(0, self._media_duration_sec, emit=False)
+                    self.range_slider.setVisible(True)
+                    self.range_slider.setEnabled(True)
+                else:
+                    self.range_slider.setRangeLimit(0, 0)
+                    self.range_slider.setEnabled(False)
+                    self.range_slider.setVisible(False)
+            finally:
+                self._syncing_range = False
+            if self._media_duration_sec > 0:
+                self.range_slider.setPreviewProvider(self._provide_frame_preview)
+                self._launch_frame_worker(0)
             self.status_lbl.setText(f"Файл ачаалагдлаа: {path.name}")
+            self._update_trim_duration_label()
             self._update_codec_hint()
         else:
+            self._media_duration_sec = 0
+            self.range_slider.setRangeLimit(0, 0)
+            self.range_slider.setEnabled(False)
+            self.range_slider.setVisible(False)
             self.lbl_duration.setText("—")
             self.lbl_resolution.setText("—")
             self.lbl_codecs.setText("—")
+            self._update_trim_duration_label()
             err = meta.get("error") or "Мэдээлэл уншиж чадсангүй."
             self.codec_hint_lbl.setText(err)
             self.codec_hint_lbl.setStyleSheet(f"color:{RED};font-size:12px;background:transparent;")
@@ -800,6 +1009,8 @@ class ConverterPage(QWidget):
             reveal_in_folder(folder)
 
     def shutdown(self):
+        self._preview_timer.stop()
+        self._frame_gen += 1
         if self._worker is not None and self._worker.isRunning():
             self._worker.cancel()
             self._worker.wait(2000)

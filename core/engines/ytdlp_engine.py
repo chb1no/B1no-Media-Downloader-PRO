@@ -589,37 +589,91 @@ class YtDlpEngine(BaseDownloadEngine):
         prefer_seekable: bool = False,
         video_codec: str = "auto",
         audio_codec: str = "auto",
+        video_format_id: str = "",
+        audio_format_id: str = "",
     ) -> str:
         vc = self._normalize_video_codec(video_codec)
         ac = self._normalize_audio_codec(audio_codec)
+        vid_id = str(video_format_id or "").strip()
+        aud_id = str(audio_format_id or "").strip()
+
+        def _with_explicit_ids(base_selector: str, vfilters: list[str], h_scopes: list[str]) -> str:
+            if not vid_id and not aud_id:
+                return base_selector
+            if format_code in ("MP3", "MP3 HQ"):
+                return f"{aud_id}/{base_selector}" if aud_id else base_selector
+            prefix: list[str] = []
+            if ac == "skip":
+                if vid_id:
+                    prefix.append(vid_id)
+                return "/".join(dict.fromkeys(prefix + [base_selector])) if prefix else base_selector
+            if vid_id and aud_id:
+                prefix.extend([
+                    f"{vid_id}+{aud_id}",
+                    f"{vid_id}+ba[acodec^=mp4a]",
+                    f"{vid_id}+ba[ext=m4a]",
+                    f"{vid_id}+ba",
+                    vid_id,
+                ])
+            elif vid_id:
+                if ac == "opus":
+                    prefix.extend([
+                        f"{vid_id}+ba[acodec=opus]",
+                        f"{vid_id}+ba[acodec^=opus]",
+                        f"{vid_id}+ba[ext=webm]",
+                        f"{vid_id}+ba",
+                        vid_id,
+                    ])
+                else:
+                    prefix.extend([
+                        f"{vid_id}+ba[acodec^=mp4a]",
+                        f"{vid_id}+ba[ext=m4a]",
+                        f"{vid_id}+ba",
+                        vid_id,
+                    ])
+            elif aud_id:
+                for scope in h_scopes:
+                    for vf in vfilters:
+                        prefix.append(f"bv*{scope}{vf}+{aud_id}")
+                    prefix.append(f"bv*{scope}+{aud_id}")
+                prefix.append(f"bv*+{aud_id}")
+            return "/".join(dict.fromkeys(prefix + [base_selector]))
 
         if not self.has_ffmpeg:
             if format_code in ("MP3", "MP3 HQ"):
-                return "ba[ext=m4a]/ba/b"
+                return _with_explicit_ids("ba[ext=m4a]/ba/b", [], [""])
             if premiere_h264 or vc == "h264":
-                return "b[vcodec^=avc1]/b[ext=mp4]/b"
-            if vc == "av1":
-                return "b[vcodec^=av01]/b[ext=mp4]/b"
-            if vc == "vp9":
-                return "b[vcodec^=vp09]/b[vcodec^=vp9]/b[ext=mp4]/b"
-            return "b[ext=mp4]/b"
+                base = "b[vcodec^=avc1]/b[ext=mp4]/b"
+            elif vc == "av1":
+                base = "b[vcodec^=av01]/b[ext=mp4]/b"
+            elif vc == "vp9":
+                base = "b[vcodec^=vp09]/b[vcodec^=vp9]/b[ext=mp4]/b"
+            else:
+                base = "b[ext=mp4]/b"
+            return f"{vid_id}/{base}" if vid_id else base
 
         if format_code in ("MP3", "MP3 HQ"):
             if ac == "opus":
-                return "ba[acodec=opus]/ba[acodec^=opus]/ba[ext=webm]/ba/b"
-            if prefer_seekable:
-                return "ba[protocol^=http][ext=m4a]/ba[protocol^=http]/ba[protocol^=m3u8]/ba[ext=m4a]/ba/b"
-            return "ba[ext=m4a]/ba/b"
+                base_a = "ba[acodec=opus]/ba[acodec^=opus]/ba[ext=webm]/ba/b"
+            elif prefer_seekable:
+                base_a = "ba[protocol^=http][ext=m4a]/ba[protocol^=http]/ba[protocol^=m3u8]/ba[ext=m4a]/ba/b"
+            else:
+                base_a = "ba[ext=m4a]/ba/b"
+            return _with_explicit_ids(base_a, [], [""])
 
         height_cap = ""
         if format_code in ("2160p", "1440p", "1080p", "720p", "480p", "360p"):
             height_cap = f"[height<={format_code[:-1]}]"
         tier_exact = self._tier_exact_filter(format_code)
+        vfilters = self._video_codec_filters(vc)
+        if not vfilters and premiere_h264 and not prefer_seekable:
+            vfilters = ["[vcodec^=avc1]"]
+        h_scopes: list[str] = [tier_exact, height_cap] if tier_exact else [height_cap]
 
         # Preserve exact proven defaults when no explicit codec override is requested
         if vc == "auto" and ac in ("auto", "aac"):
             if prefer_seekable:
-                return (
+                base = (
                     f"bv*{height_cap}[protocol^=http]+ba[protocol^=http][acodec^=mp4a]/"
                     f"bv*{height_cap}[protocol^=http]+ba[protocol^=http][ext=m4a]/"
                     f"bv*{height_cap}[protocol^=http]+ba[protocol^=http]/"
@@ -627,8 +681,8 @@ class YtDlpEngine(BaseDownloadEngine):
                     f"b{height_cap}[protocol^=m3u8]/b{height_cap}[protocol^=http]/"
                     f"bv*{height_cap}+ba[ext=m4a]/bv*{height_cap}+ba/b{height_cap}/bv*+ba/b"
                 )
-            if premiere_h264:
-                return (
+            elif premiere_h264:
+                base = (
                     f"bv*{height_cap}[vcodec^=avc1]+ba[acodec^=mp4a]/"
                     f"bv*{height_cap}[vcodec^=avc1]+ba[ext=m4a]/"
                     f"b{height_cap}[vcodec^=avc1]/"
@@ -636,20 +690,16 @@ class YtDlpEngine(BaseDownloadEngine):
                     f"bv*{height_cap}+ba[ext=m4a]/"
                     f"bv*{height_cap}+ba/b{height_cap}/bv*+ba/b"
                 )
-            return (
-                f"bv*{height_cap}+ba[acodec^=mp4a]/"
-                f"bv*{height_cap}+ba[ext=m4a]/"
-                f"bv*{height_cap}+ba/b{height_cap}/bv*+ba/b"
-            )
-
-        vfilters = self._video_codec_filters(vc)
-        if not vfilters and premiere_h264 and not prefer_seekable:
-            vfilters = ["[vcodec^=avc1]"]
+            else:
+                base = (
+                    f"bv*{height_cap}+ba[acodec^=mp4a]/"
+                    f"bv*{height_cap}+ba[ext=m4a]/"
+                    f"bv*{height_cap}+ba/b{height_cap}/bv*+ba/b"
+                )
+            return _with_explicit_ids(base, vfilters, h_scopes)
 
         # When a specific resolution tier (e.g. 2160p/1440p) is chosen, try requested codec at that exact tier first,
         # then preserve the chosen resolution with any available codec before falling back to lower resolutions.
-        h_scopes: list[str] = [tier_exact, height_cap] if tier_exact else [height_cap]
-
         if ac == "skip":
             parts: list[str] = []
             protos = ("[protocol^=http]", "[protocol^=m3u8]", "") if prefer_seekable else ("",)
@@ -665,7 +715,7 @@ class YtDlpEngine(BaseDownloadEngine):
             if prefer_seekable:
                 parts.extend([f"bv*{height_cap}[protocol^=http]", f"bv*{height_cap}[protocol^=m3u8]"])
             parts.extend([f"bv*{height_cap}", f"b{height_cap}", "bv*", "b"])
-            return "/".join(dict.fromkeys(parts))
+            return _with_explicit_ids("/".join(dict.fromkeys(parts)), vfilters, h_scopes)
 
         if ac == "opus":
             aselects = ("[acodec=opus]", "[acodec^=opus]", "[ext=webm]", "")
@@ -698,7 +748,7 @@ class YtDlpEngine(BaseDownloadEngine):
                 for af in aselects:
                     parts.append(f"bv*{scope}+ba{af}")
         parts.extend([f"b{height_cap}", "bv*+ba", "b"])
-        return "/".join(dict.fromkeys(parts))
+        return _with_explicit_ids("/".join(dict.fromkeys(parts)), vfilters, h_scopes)
 
     @staticmethod
     def _extract_available_heights(formats: list, fallback_height: Optional[int] = None) -> list[int]:
@@ -811,6 +861,186 @@ class YtDlpEngine(BaseDownloadEngine):
         }
 
     @staticmethod
+    def _extract_video_stream_choices(formats: list, fallback_info: Optional[dict] = None) -> list[dict]:
+        """Build deduplicated detailed video stream entries ordered by height, fps, hdr, codec, bitrate."""
+        entries = [
+            f for f in (formats or [])
+            if str(f.get("format_note") or "").lower() != "storyboard"
+            and str(f.get("vcodec") or "").lower() not in ("", "none")
+            and (int(f.get("height") or 0) > 0 or int(f.get("width") or 0) > 0)
+            and str(f.get("format_id") or "").strip()
+        ]
+        if not entries and fallback_info and str(fallback_info.get("format_id") or "").strip():
+            if int(fallback_info.get("height") or 0) > 0 or int(fallback_info.get("width") or 0) > 0:
+                entries = [fallback_info]
+
+        video_only = [f for f in entries if str(f.get("acodec") or "none").lower() == "none"]
+        candidates = video_only if video_only else entries
+
+        def _hdr_rank(f: dict) -> int:
+            dr = str(f.get("dynamic_range") or "SDR").upper()
+            if dr == "DV" or dr.startswith(("DV ", "DOLBY")):
+                return 0
+            if dr == "SDR":
+                return 1
+            return 2
+
+        codec_rank_map = {"av1": 4, "vp9": 3, "h265": 2, "h264": 1}
+        codec_names = {"av1": "AV1", "vp9": "VP9", "h264": "H.264"}
+        best: dict[tuple[int, int, str], dict] = {}
+        for f in candidates:
+            h = int(f.get("height") or 0)
+            w = int(f.get("width") or 0)
+            tier = YtDlpEngine._classify_format_tier(f)
+            dim_key = tier if tier else (h or w)
+            fam = YtDlpEngine._classify_vcodec_family(f.get("vcodec")) or str(f.get("vcodec") or "other").split(".")[0].lower()
+            key = (dim_key, _hdr_rank(f), fam)
+            score = (float(f.get("fps") or 0), float(f.get("vbr") or f.get("tbr") or 0))
+            prev = best.get(key)
+            if prev is None or score > (float(prev.get("fps") or 0), float(prev.get("vbr") or prev.get("tbr") or 0)):
+                best[key] = f
+
+        ordered = sorted(
+            best.values(),
+            key=lambda f: (
+                int(YtDlpEngine._classify_format_tier(f) or f.get("height") or 0),
+                float(f.get("fps") or 0),
+                _hdr_rank(f),
+                codec_rank_map.get(YtDlpEngine._classify_vcodec_family(f.get("vcodec")) or "", 0),
+                float(f.get("vbr") or f.get("tbr") or 0),
+            ),
+            reverse=True,
+        )
+
+        result: list[dict] = []
+        for f in ordered:
+            h = int(f.get("height") or 0)
+            w = int(f.get("width") or 0)
+            tier = YtDlpEngine._classify_format_tier(f)
+            disp_h = tier if tier else (h or w)
+            fps = float(f.get("fps") or 0)
+            fps_tag = f"{int(round(fps))}fps" if fps > 0 else ""
+            dr = str(f.get("dynamic_range") or "SDR").upper()
+            hdr_tag = " DV" if (dr == "DV" or dr.startswith(("DV ", "DOLBY"))) else (" HDR" if dr != "SDR" else "")
+            fam = YtDlpEngine._classify_vcodec_family(f.get("vcodec")) or str(f.get("vcodec") or "").split(".")[0].upper()
+            cname = codec_names.get(fam, fam)
+            br = float(f.get("vbr") or f.get("tbr") or 0)
+            br_tag = f"{br / 1000:.1f}Mbps" if br >= 1000 else (f"{int(round(br))}Kbps" if br > 0 else "")
+            fsize = int(f.get("filesize") or f.get("filesize_approx") or 0)
+            sz_tag = _format_bytes(fsize) if fsize > 0 else ""
+
+            meta_parts = [p for p in (cname, fps_tag, br_tag, f"~{sz_tag}" if sz_tag else "") if p]
+            fps_inline = str(int(round(fps))) if fps > 30 else ""
+            prefix = f"{disp_h}p{fps_inline}{hdr_tag}"
+            label = f"{prefix} ({', '.join(meta_parts)})" if meta_parts else prefix
+            result.append({
+                "format_id": str(f.get("format_id")),
+                "tier": tier or 0,
+                "height": h,
+                "width": w,
+                "vcodec": fam if fam in codec_names else "other",
+                "fps": int(round(fps)) if fps > 0 else 0,
+                "tbr_kbps": round(br, 1) if br > 0 else 0.0,
+                "filesize": fsize,
+                "ext": str(f.get("ext") or "").lower(),
+                "dynamic_range": dr,
+                "is_progressive": str(f.get("acodec") or "none").lower() != "none",
+                "label": label,
+            })
+        return result
+
+    @staticmethod
+    def _extract_audio_stream_choices(formats: list, fallback_info: Optional[dict] = None) -> list[dict]:
+        """Build deduplicated detailed audio stream choices ordered by bitrate and codec."""
+        entries = list(formats or [])
+        if not entries and fallback_info:
+            entries = [fallback_info]
+        audio_only = [
+            f for f in entries
+            if str(f.get("format_note") or "").lower() != "storyboard"
+            and str(f.get("vcodec") or "none").lower() == "none"
+            and (
+                str(f.get("acodec") or "").lower() not in ("", "none")
+                or "m3u8" in str(f.get("protocol") or "").lower()
+            )
+            and str(f.get("format_id") or "").strip()
+        ]
+        if not audio_only:
+            audio_only = [
+                f for f in entries
+                if str(f.get("format_note") or "").lower() != "storyboard"
+                and str(f.get("acodec") or "").lower() not in ("", "none")
+                and str(f.get("format_id") or "").strip()
+            ]
+
+        labels = {"aac": "AAC", "opus": "Opus", "mp3": "MP3", "vorbis": "Vorbis", "flac": "FLAC"}
+
+        def _afam(f: dict) -> str:
+            ac = str(f.get("acodec") or "").strip().lower()
+            ext = str(f.get("ext") or "").lower()
+            if ac.startswith(("mp4a", "aac")) or (ext == "m4a" and "opus" not in ac):
+                return "aac"
+            if "opus" in ac:
+                return "opus"
+            if "mp3" in ac or ext == "mp3":
+                return "mp3"
+            if "vorbis" in ac:
+                return "vorbis"
+            if "flac" in ac:
+                return "flac"
+            return ac.split(".")[0] or "other"
+
+        best: dict[tuple[int, str, str], dict] = {}
+        for f in audio_only:
+            abr = float(f.get("abr") or f.get("tbr") or 0)
+            fam = _afam(f)
+            lang = str(f.get("language") or "")
+            key = (int(round(abr / 16) * 16) if abr > 0 else 0, fam, lang)
+            prev = best.get(key)
+            if prev is None or abr > float(prev.get("abr") or prev.get("tbr") or 0):
+                best[key] = f
+
+        codec_order = {"aac": 3, "opus": 2, "flac": 2, "mp3": 1}
+        ordered = sorted(
+            best.values(),
+            key=lambda f: (
+                round(float(f.get("abr") or f.get("tbr") or 0) / 32) * 32,
+                codec_order.get(_afam(f), 0),
+                float(f.get("abr") or f.get("tbr") or 0),
+                int(f.get("language_preference") or 0),
+            ),
+            reverse=True,
+        )
+
+        result: list[dict] = []
+        for f in ordered:
+            abr = float(f.get("abr") or f.get("tbr") or 0)
+            fam = _afam(f)
+            cname = labels.get(fam, fam.upper())
+            abr_i = max(1, int(round(abr))) if abr > 0 else 0
+            lang = str(f.get("language") or "").strip()
+            fsize = int(f.get("filesize") or f.get("filesize_approx") or 0)
+            parts = []
+            if abr_i > 0:
+                parts.append(f"{abr_i}Kbps ({cname})")
+            else:
+                parts.append(cname)
+            if lang:
+                parts.append(f"[{lang}]")
+            if fsize > 0:
+                parts.append(f"~{_format_bytes(fsize)}")
+            result.append({
+                "format_id": str(f.get("format_id")),
+                "acodec": fam if fam in labels else "other",
+                "abr": abr_i,
+                "ext": str(f.get("ext") or "").lower(),
+                "language": lang,
+                "filesize": fsize,
+                "label": " ".join(parts),
+            })
+        return result
+
+    @staticmethod
     def _extract_storyboard_meta(formats: list, total_duration: float = 0.0) -> Optional[dict]:
         """Extract lightweight storyboard sheet metadata for async RangeSlider frame preview."""
         candidates = [
@@ -886,6 +1116,8 @@ class YtDlpEngine(BaseDownloadEngine):
                     available_heights = self._extract_available_heights(formats, info.get("height"))
                     height_vcodecs = self._extract_height_vcodecs(formats, info.get("vcodec"), info.get("height"))
                     audio_info = self._extract_audio_info(formats, info)
+                    video_streams = self._extract_video_stream_choices(formats, info)
+                    audio_streams = self._extract_audio_stream_choices(formats, info)
 
                     title = info.get("title") or "Untitled Video"
                     raw_duration = info.get("duration")
@@ -893,7 +1125,7 @@ class YtDlpEngine(BaseDownloadEngine):
                     storyboard = self._extract_storyboard_meta(formats, float(raw_duration or 0.0))
                     self._store_extract_cache(target_url, use_cookie, info)
                     logger.info(
-                        f"=== ANALYZE OK: title={title!r} heights={available_heights} vcodecs={height_vcodecs} audio={audio_info['acodecs']} sb={bool(storyboard)} ==="
+                        f"=== ANALYZE OK: title={title!r} heights={available_heights} vcodecs={height_vcodecs} audio={audio_info['acodecs']} v_streams={len(video_streams)} a_streams={len(audio_streams)} sb={bool(storyboard)} ==="
                     )
                     return {
                         "ok": True,
@@ -905,6 +1137,8 @@ class YtDlpEngine(BaseDownloadEngine):
                         "available_heights": available_heights,
                         "height_vcodecs": height_vcodecs,
                         "audio_info": audio_info,
+                        "video_streams": video_streams,
+                        "audio_streams": audio_streams,
                         "storyboard": storyboard,
                         "fps": f"{int(max_fps)} FPS" if max_fps else "—",
                         "thumbnail": info.get("thumbnail") or "",
@@ -952,12 +1186,16 @@ class YtDlpEngine(BaseDownloadEngine):
         parsed_range = _parse_download_range(getattr(task, "time_range", "") or "")
         video_codec = self._normalize_video_codec(getattr(task, "video_codec", "auto"))
         audio_codec = self._normalize_audio_codec(getattr(task, "audio_codec", "auto"))
+        video_format_id = str(getattr(task, "video_format_id", "") or "").strip()
+        audio_format_id = str(getattr(task, "audio_format_id", "") or "").strip()
         opts["format"] = self._build_format_string(
             task.format_code,
             premiere_h264=False if parsed_range is not None else bool(getattr(task, "premiere_h264", False)),
             prefer_seekable=(parsed_range is not None),
             video_codec=video_codec,
             audio_codec=audio_codec,
+            video_format_id=video_format_id,
+            audio_format_id=audio_format_id,
         )
         opts["outtmpl"] = outtmpl_str
         opts["progress_hooks"] = [hook]
@@ -1932,8 +2170,10 @@ class YtDlpEngine(BaseDownloadEngine):
         parsed_range = _parse_download_range(getattr(task, "time_range", "") or "")
         video_codec = self._normalize_video_codec(getattr(task, "video_codec", "auto"))
         audio_codec = self._normalize_audio_codec(getattr(task, "audio_codec", "auto"))
+        video_format_id = str(getattr(task, "video_format_id", "") or "").strip()
+        audio_format_id = str(getattr(task, "audio_format_id", "") or "").strip()
         logger.info(
-            f"=== DOWNLOAD START [{task.task_id}] format={task.format_code} vcodec={video_codec} acodec={audio_codec} range={getattr(task, 'time_range', '')} url={target_url} ==="
+            f"=== DOWNLOAD START [{task.task_id}] format={task.format_code} vcodec={video_codec} acodec={audio_codec} vfmt={video_format_id or '-'} afmt={audio_format_id or '-'} range={getattr(task, 'time_range', '')} url={target_url} ==="
         )
         save_dir = Path(task.save_dir or (Path.home() / "Downloads"))
         save_dir.mkdir(parents=True, exist_ok=True)
@@ -2142,13 +2382,15 @@ class YtDlpEngine(BaseDownloadEngine):
                         )
 
                 if parsed_range is not None and task.format_code not in ("MP3", "MP3 HQ"):
-                    if video_codec != "auto" or audio_codec not in ("auto", "aac"):
+                    if video_format_id or audio_format_id or video_codec != "auto" or audio_codec not in ("auto", "aac"):
                         opts["format"] = self._build_format_string(
                             task.format_code,
                             premiere_h264=False,
                             prefer_seekable=True,
                             video_codec=video_codec,
                             audio_codec=audio_codec,
+                            video_format_id=video_format_id,
+                            audio_format_id=audio_format_id,
                         )
                     else:
                         hcap = (
