@@ -28,8 +28,12 @@ RED = "#F87171"
 TEXT = "#F5F7FA"
 MUTED = "#9CA3AF"
 
-FONT_DISPLAY = "Segoe UI"
-FONT_UI = "Segoe UI"
+if sys.platform == "darwin":
+    FONT_DISPLAY = "SF Pro Display"
+    FONT_UI = "SF Pro Display"
+else:
+    FONT_DISPLAY = "Segoe UI"
+    FONT_UI = "Segoe UI"
 
 # Fluent 2 shell tokens
 FLUENT_ACCENT = "#0078D4"
@@ -42,19 +46,32 @@ ACRYLIC_DARK_TINT = "1C1E24CC"
 APP_LOGO_SVG = """
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <defs>
-    <linearGradient id="b1noBg" x1="6" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#0078D4"/>
-      <stop offset="100%" stop-color="#4CC2FF"/>
+    <linearGradient id="b1TileBg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B2447"/>
+      <stop offset="48%" stop-color="#005FB8"/>
+      <stop offset="100%" stop-color="#00A8E8"/>
     </linearGradient>
-    <linearGradient id="b1noGloss" x1="32" y1="6" x2="32" y2="38" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.24"/>
+    <linearGradient id="b1Bracket" x1="8" y1="16" x2="56" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7CE0FF"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="b1TopGloss" x1="32" y1="4" x2="32" y2="34" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22"/>
       <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
     </linearGradient>
   </defs>
-  <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#b1noBg)"/>
-  <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#b1noGloss)"/>
-  <path d="M32 16V39M32 39L22.5 29.5M32 39L41.5 29.5" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M19 46.5H45" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round"/>
+  <rect x="3" y="3" width="58" height="58" rx="15" fill="url(#b1TileBg)"/>
+  <rect x="3" y="3" width="58" height="58" rx="15" fill="url(#b1TopGloss)"/>
+  <rect x="3.75" y="3.75" width="56.5" height="56.5" rx="14.25" stroke="#7CE0FF" stroke-opacity="0.38" stroke-width="1.5"/>
+  <!-- Left & right [b1] brackets -->
+  <path d="M16.5 18 H12.5 C11.1 18 10 19.1 10 20.5 V43.5 C10 44.9 11.1 46 12.5 46 H16.5" stroke="url(#b1Bracket)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M47.5 18 H51.5 C52.9 18 54 19.1 54 20.5 V43.5 C54 44.9 52.9 46 51.5 46 H47.5" stroke="url(#b1Bracket)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Bold geometric 'b' -->
+  <path d="M21 17.5 V45.5" stroke="#FFFFFF" stroke-width="4.4" stroke-linecap="round"/>
+  <path d="M21 31.2 C22.5 28.4 25.1 27.2 28.0 27.2 C32.3 27.2 35.2 30.6 35.2 36.2 C35.2 41.8 32.3 45.2 28.0 45.2 C25.1 45.2 22.5 44.0 21 41.2" stroke="#FFFFFF" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Bold geometric '1' -->
+  <path d="M39.5 24.5 L44.2 19.5 V45.2" stroke="#FFFFFF" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M39.5 45.2 H48.2" stroke="#FFFFFF" stroke-width="4.4" stroke-linecap="round"/>
 </svg>
 """.strip()
 
@@ -103,22 +120,44 @@ def resolve_asset_path(rel_path: str) -> Path:
 
 
 def create_app_icon() -> QIcon:
-    """Return the vector Fluent 2 application icon."""
+    """Return the application icon loaded from assets/app_icon.png (SVG fallback)."""
+    png_path = resolve_asset_path(os.path.join("assets", "app_icon.png"))
+    if png_path.exists():
+        icon = QIcon(str(png_path))
+        if not icon.isNull():
+            return icon
     return create_svg_icon(APP_LOGO_SVG)
 
 
 def load_app_icon() -> QIcon:
-    """Load assets/app_icon.ico if present, falling back to vector SVG icon."""
-    ico_path = resolve_asset_path(os.path.join("assets", "app_icon.ico"))
-    if ico_path.exists():
-        icon = QIcon(str(ico_path))
-        if not icon.isNull():
-            return icon
+    """Load platform app icon (app_icon.icns/.png on macOS, app_icon.ico/.png on Windows)."""
+    if sys.platform == "darwin":
+        candidates = (
+            os.path.join("assets", "app_icon.icns"),
+            os.path.join("assets", "app_icon.png"),
+            os.path.join("assets", "app_icon.ico"),
+        )
+    else:
+        candidates = (
+            os.path.join("assets", "app_icon.ico"),
+            os.path.join("assets", "app_icon.png"),
+        )
+    for rel in candidates:
+        p = resolve_asset_path(rel)
+        if p.exists():
+            icon = QIcon(str(p))
+            if not icon.isNull():
+                return icon
     return create_app_icon()
 
 
 def create_pro_badge_icon() -> QIcon:
-    """Return the vector PRO edition badge icon."""
+    """Return the b1no Media footer badge icon from assets/app_icon.png."""
+    png_path = resolve_asset_path(os.path.join("assets", "app_icon.png"))
+    if png_path.exists():
+        icon = QIcon(str(png_path))
+        if not icon.isNull():
+            return icon
     return create_svg_icon(PRO_BADGE_SVG, sizes=(16, 20, 24, 32))
 
 

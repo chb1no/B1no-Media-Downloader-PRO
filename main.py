@@ -48,31 +48,35 @@ def _handle_uncaught_exception(exc_type, exc_value, exc_traceback):
 
 sys.excepthook = _handle_uncaught_exception
 
-# Програм хаанаас ч ажилласан хажуу дахь bin/ хавтсыг (ffmpeg.exe, deno.exe) таниулах
-APP_DIR = Path(base_dir)
-BIN_DIR = APP_DIR / "bin"
+# Програм хаанаас ч ажилласан хажуу дахь bin/ хавтсыг (ffmpeg, deno, yt-dlp) таниулах
+from core.paths import apply_ytdlp_override_path, get_bin_dir, get_project_root
+
+APP_DIR = get_project_root()
+BIN_DIR = get_bin_dir()
 if BIN_DIR.exists():
     os.environ["PATH"] = str(BIN_DIR) + os.pathsep + os.environ.get("PATH", "")
+apply_ytdlp_override_path()
 
 from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QFontDatabase, QFont
 from ui.main_window import MainWindow
-from ui.theme import load_app_icon, resolve_asset_path
+from ui.theme import FONT_UI, load_app_icon, resolve_asset_path
 
 if __name__ == "__main__":
     app_logger.info(
-        "Starting B1no Media Downloader PRO (compiled=%s, base_dir=%s)",
+        "Starting b1no Media (compiled=%s, base_dir=%s)",
         IS_COMPILED,
         base_dir,
     )
     if sys.platform == "win32":
         try:
             import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("B1no.MediaDownloader.PRO.1.2")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("b1no.Media.1.3")
         except Exception:
             pass
 
     app = QApplication(sys.argv)
+    app.setApplicationName("b1no Media")
     app.setWindowIcon(load_app_icon())
 
     fonts_dir = resolve_asset_path(os.path.join("assets", "fonts"))
@@ -81,7 +85,7 @@ if __name__ == "__main__":
         if p.exists():
             QFontDatabase.addApplicationFont(str(p))
 
-    app.setFont(QFont("Segoe UI", 10))
+    app.setFont(QFont(FONT_UI, 10))
 
     win = MainWindow()
     win.show()

@@ -45,6 +45,14 @@ class NexonicProfileManager:
             fragment_retries=10,
         ),
         DomainRule(
+            patterns=("t.me", "telegram.me"),
+            user_agent=DEFAULT_UA,
+            default_referer="https://t.me/",
+            concurrent_fragments=4,
+            retries=10,
+            fragment_retries=10,
+        ),
+        DomainRule(
             patterns=("twitter.com", "x.com", "twimg.com"),
             user_agent=DEFAULT_UA,
             default_referer="https://x.com/",

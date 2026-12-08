@@ -1,11 +1,14 @@
+import importlib
 import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
 import urllib.request
+import zipfile
 from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import urlparse
@@ -13,8 +16,17 @@ from urllib.parse import urlparse
 from PySide6.QtCore import QMetaObject, QThread, Qt, Signal
 from PySide6.QtWidgets import QApplication
 
-APP_VERSION = "1.2.0"
+from core.paths import (
+    apply_ytdlp_override_path,
+    get_app_data_dir,
+    get_project_root,
+    get_ytdlp_override_dir,
+    is_compiled_app,
+)
+
+APP_VERSION = "1.3.0"
 VERSIONS_URL = "https://raw.githubusercontent.com/chb1no/B1no-Media-Downloader-PRO/main/versions.json"
+YTDLP_RELEASES_API = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest"
 
 logger = logging.getLogger("B1noApp")
 
@@ -55,6 +67,8 @@ def launch_installer_and_quit(
     logger.info("Launching update installer: %s", path_str)
     if sys.platform == "win32" and hasattr(os, "startfile"):
         os.startfile(path_str)
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", path_str], close_fds=True)
     else:
         subprocess.Popen([path_str], close_fds=True)
 
@@ -164,8 +178,8 @@ class UpdateDownloaderThread(QThread):
         name = self.filename
         if not name:
             parsed_name = Path(urlparse(self.download_url).path).name
-            name = parsed_name or "B1no_Media_Downloader_PRO_Setup.exe"
-        safe_name = re.sub(r'[\\/:*?"<>|]', "", name).strip() or "B1no_Media_Downloader_PRO_Setup.exe"
+            name = parsed_name or "b1no_Media_Setup.exe"
+        safe_name = re.sub(r'[\\/:*?"<>|]', "", name).strip() or "b1no_Media_Setup.exe"
         return self.save_dir / safe_name
 
     def run(self):
@@ -224,3 +238,173 @@ class UpdateDownloaderThread(QThread):
                     pass
             logger.warning("Update download failed/cancelled: %s", exc)
             self.download_failed.emit(str(exc))
+
+
+def get_ytdlp_version() -> str:
+    """Return currently active yt_dlp.__version__ cleanly."""
+    try:
+        import yt_dlp.version
+        return str(yt_dlp.version.__version__)
+    except Exception:
+        return "Unknown"
+
+
+def _reload_ytdlp_packages() -> str:
+    """Clear cached yt_dlp modules so freshly updated package overrides take effect."""
+    for mod_name in list(sys.modules):
+        if mod_name == "yt_dlp" or mod_name.startswith("yt_dlp."):
+            sys.modules.pop(mod_name, None)
+    apply_ytdlp_override_path()
+    importlib.invalidate_caches()
+    return get_ytdlp_version()
+
+
+def _install_ytdlp_from_archive(archive_path: Path, override_dir: Path) -> Path:
+    """Extract yt_dlp/ package from a GitHub wheel or standalone zip into override_dir."""
+    staging = override_dir.parent / "yt_dlp_override_tmp"
+    if staging.exists():
+        shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True, exist_ok=True)
+
+    try:
+        with zipfile.ZipFile(archive_path, "r") as zf:
+            members = [m for m in zf.namelist() if m.startswith("yt_dlp/") and not m.endswith("/")]
+            if not members:
+                raise RuntimeError("Татагдсан багц дотор yt_dlp/ модуль олдсонгүй.")
+            for m in members:
+                zf.extract(m, staging)
+
+        extracted_pkg = staging / "yt_dlp"
+        if not (extracted_pkg / "__init__.py").exists():
+            raise RuntimeError("yt_dlp/__init__.py задлахад алдаа гарлаа.")
+
+        override_dir.mkdir(parents=True, exist_ok=True)
+        target_pkg = override_dir / "yt_dlp"
+        backup_pkg = override_dir / "yt_dlp_old"
+        if backup_pkg.exists():
+            shutil.rmtree(backup_pkg, ignore_errors=True)
+        if target_pkg.exists():
+            os.replace(target_pkg, backup_pkg)
+        shutil.move(str(extracted_pkg), str(target_pkg))
+        shutil.rmtree(backup_pkg, ignore_errors=True)
+        return target_pkg
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+class YtDlpUpdaterThread(QThread):
+    """Updates yt-dlp via yt_dlp_override (compiled builds) or pip -U (source runs)."""
+
+    progress_message = Signal(str)
+    finished_ok = Signal(str)
+    failed = Signal(str)
+
+    def __init__(
+        self,
+        releases_api_url: str = YTDLP_RELEASES_API,
+        force_mode: Optional[str] = None,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.releases_api_url = releases_api_url
+        self.force_mode = force_mode
+
+    def _use_override_mode(self) -> bool:
+        if self.force_mode == "override":
+            return True
+        if self.force_mode == "pip":
+            return False
+        return is_compiled_app() or (get_project_root() / "yt_dlp").exists()
+
+    def _fetch_latest_release(self) -> tuple[str, str]:
+        req = urllib.request.Request(
+            _with_cache_bust(self.releases_api_url),
+            headers={
+                "User-Agent": f"b1no-Media/{APP_VERSION}",
+                "Accept": "application/vnd.github+json",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+
+        tag = str(data.get("tag_name") or "").strip().lstrip("vV")
+        assets = data.get("assets") or []
+        wheel_url = ""
+        zip_url = ""
+        for a in assets:
+            name = str(a.get("name") or "").lower()
+            dl = str(a.get("browser_download_url") or "")
+            if not dl:
+                continue
+            if name.endswith("-py3-none-any.whl"):
+                wheel_url = dl
+            elif name == "yt-dlp" or name.endswith("yt-dlp.zip"):
+                zip_url = dl
+        return tag, (wheel_url or zip_url)
+
+    def run(self):
+        temp_archive: Optional[Path] = None
+        try:
+            current_ver = get_ytdlp_version()
+            self.progress_message.emit(f"yt-dlp сүүлийн хувилбарыг шалгаж байна (одоо: {current_ver})...")
+
+            latest_tag = ""
+            asset_url = ""
+            try:
+                latest_tag, asset_url = self._fetch_latest_release()
+            except Exception as exc:
+                if self._use_override_mode():
+                    raise RuntimeError(f"GitHub releases холбогдож чадсангүй: {exc}") from exc
+                logger.debug("GitHub releases check failed in source mode, continuing with pip: %s", exc)
+
+            if latest_tag and current_ver and latest_tag == current_ver:
+                self.finished_ok.emit(f"yt-dlp аль хэдийн хамгийн сүүлийн хувилбар байна ({current_ver})")
+                return
+
+            if self._use_override_mode():
+                if not asset_url:
+                    raise RuntimeError("GitHub releases дээрээс yt-dlp .whl/.zip багц олдсонгүй.")
+                self.progress_message.emit(f"yt-dlp {latest_tag or ''} багцыг татаж байна...")
+                app_dir = get_app_data_dir()
+                temp_archive = app_dir / "yt_dlp_update_pkg.zip"
+                req = urllib.request.Request(
+                    asset_url,
+                    headers={"User-Agent": f"b1no-Media/{APP_VERSION}"},
+                )
+                with urllib.request.urlopen(req, timeout=30) as resp, open(temp_archive, "wb") as fp:
+                    shutil.copyfileobj(resp, fp)
+
+                self.progress_message.emit("Шинэ хөдөлгүүрийг задалж суулгаж байна...")
+                override_dir = get_ytdlp_override_dir()
+                _install_ytdlp_from_archive(temp_archive, override_dir)
+                new_ver = _reload_ytdlp_packages()
+                logger.info("Updated yt-dlp in override dir %s -> version %s", override_dir, new_ver)
+                self.finished_ok.emit(f"yt-dlp амжилттай шинэчлэгдлээ: v{new_ver}")
+            else:
+                self.progress_message.emit("pip ашиглан yt-dlp шинэчилж байна...")
+                flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+                proc = subprocess.run(
+                    [sys.executable, "-m", "pip", "install", "-U", "yt-dlp"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=180,
+                    creationflags=flags,
+                )
+                if proc.returncode != 0:
+                    tail = " | ".join((proc.stdout or "").splitlines()[-4:])
+                    raise RuntimeError(tail or f"pip exit code {proc.returncode}")
+                new_ver = _reload_ytdlp_packages()
+                logger.info("Updated yt-dlp via pip -> version %s", new_ver)
+                self.finished_ok.emit(f"yt-dlp амжилттай шинэчлэгдлээ: v{new_ver}")
+        except Exception as exc:
+            logger.warning("yt-dlp update failed: %s", exc)
+            self.failed.emit(str(exc))
+        finally:
+            if temp_archive is not None and temp_archive.exists():
+                try:
+                    temp_archive.unlink()
+                except Exception:
+                    pass

@@ -33,6 +33,7 @@ from qfluentwidgets import (
     StrongBodyLabel,
 )
 
+from core.paths import reveal_in_folder
 from core.ffmpeg_tools import (
     FFmpegWorkerThread,
     MODE_MP3_320,
@@ -209,7 +210,7 @@ class ConverterPage(QWidget):
         hdr.addWidget(self._section_label("MEDIA STUDIO • CONVERTER & TRIMMER"))
         hdr.addStretch()
         ffmpeg_found = find_ffmpeg_exe() is not None
-        self.ffmpeg_badge = CaptionLabel("bin/ffmpeg.exe бэлэн" if ffmpeg_found else "ffmpeg.exe олдсонгүй")
+        self.ffmpeg_badge = CaptionLabel("FFmpeg бэлэн" if ffmpeg_found else "FFmpeg олдсонгүй")
         self.ffmpeg_badge.setStyleSheet(
             f"color:{GREEN if ffmpeg_found else RED};font-size:11px;font-weight:700;background:transparent;"
         )
@@ -337,7 +338,7 @@ class ConverterPage(QWidget):
             (
                 MODE_PREMIERE_H264,
                 "Стандарт H.264 (MP4)",
-                "AV1 / VP9 / HEVC видеог бүх монтаж програмд гацахгүй H.264 MP4 болгоно",
+                "AV1 / VP9 / HEVC видеог бүх төхөөрөмжид тохирох стандарт H.264 MP4 болгоно",
                 FIF.VIDEO,
             ),
             (
@@ -624,14 +625,14 @@ class ConverterPage(QWidget):
         mode = self._selected_mode()
         if compat:
             self.codec_hint_lbl.setText(
-                f"Кодек: {vcodec}/{acodec} — Бүх монтаж програмд шууд тохиромжтой (Lossless хурдан хайчлалт болон шууд монтаж хийх боломжтой)."
+                f"Кодек: {vcodec}/{acodec} — Бүх төхөөрөмж болон тоглуулагчид шууд тохиромжтой (Lossless хурдан хайчлалт хийх боломжтой)."
             )
             self.codec_hint_lbl.setStyleSheet(f"color:{GREEN};font-size:12px;background:transparent;")
         else:
             extra = (
-                " Анхаар: '-c copy' нь кодекийг хэвээр үлдээнэ; монтаж програмд гацахгүй оруулах бол 'Стандарт H.264 (MP4)' сонгоно уу."
+                " Анхаар: '-c copy' нь кодекийг хэвээр үлдээнэ; нийтлэг формат руу хөрвүүлэх бол 'Стандарт H.264 (MP4)' сонгоно уу."
                 if mode in (MODE_TRIM_COPY, MODE_REMUX_MP4)
-                else " Гацалтгүй монтаж хийхийн тулд 'Стандарт H.264 (MP4)' горимыг ашиглахыг зөвлөж байна."
+                else " Бүх төхөөрөмжид нийцтэй болгохын тулд 'Стандарт H.264 (MP4)' горимыг ашиглахыг зөвлөж байна."
             )
             self.codec_hint_lbl.setText(f"Кодек: {vcodec}/{acodec} — Стандарт H.264 биш байна.{extra}")
             self.codec_hint_lbl.setStyleSheet(f"color:{ORANGE};font-size:12px;background:transparent;")
@@ -792,17 +793,11 @@ class ConverterPage(QWidget):
 
     def _on_open_output_folder(self):
         if self.last_output_path and self.last_output_path.exists():
-            if sys.platform == "win32":
-                subprocess.Popen(["explorer", "/select,", str(self.last_output_path)])
-            else:
-                subprocess.Popen(["xdg-open", str(self.last_output_path.parent)])
+            reveal_in_folder(self.last_output_path)
             return
         folder = self.output_dir or (self.current_file.parent if self.current_file else None)
         if folder and folder.exists():
-            if sys.platform == "win32":
-                subprocess.Popen(["explorer", str(folder)])
-            else:
-                subprocess.Popen(["xdg-open", str(folder)])
+            reveal_in_folder(folder)
 
     def shutdown(self):
         if self._worker is not None and self._worker.isRunning():

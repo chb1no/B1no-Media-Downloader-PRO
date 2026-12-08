@@ -1,8 +1,11 @@
+import logging
 import urllib.request
 from PySide6.QtCore import QObject, Signal, QRunnable, QThreadPool
 from core.models import DownloadTask, DownloadStatus
 from core.engines.ytdlp_engine import YtDlpEngine
 from database.db_manager import DatabaseManager
+
+logger = logging.getLogger("B1noApp")
 
 
 class _AnalyzeWorker(QRunnable):
@@ -13,7 +16,11 @@ class _AnalyzeWorker(QRunnable):
         self.callback = callback
 
     def run(self):
-        result = self.engine.analyze(self.url)
+        try:
+            result = self.engine.analyze(self.url)
+        except Exception as exc:
+            logger.exception("Analyze worker crashed for %s: %s", self.url, exc)
+            result = {"ok": False, "error": str(exc) or "URL шинжлэх үед алдаа гарлаа."}
         thumb_url = result.get("thumbnail")
         if result.get("ok") and thumb_url:
             try:
@@ -34,7 +41,14 @@ class _DownloadWorker(QRunnable):
         self.get_ctrl = get_ctrl
 
     def run(self):
-        self.engine.download(self.task, self.on_update, self.get_ctrl)
+        try:
+            self.engine.download(self.task, self.on_update, self.get_ctrl)
+        except Exception as exc:
+            logger.exception("Download worker crashed [%s]: %s", self.task.task_id, exc)
+            self.task.status = DownloadStatus.FAILED
+            self.task.error_message = str(exc) or "Таталтын үед алдаа гарлаа."
+            self.task.speed_text = "Error"
+            self.on_update(self.task)
 
 
 class TaskManager(QObject):
@@ -90,6 +104,7 @@ class TaskManager(QObject):
                 downloaded_bytes=int(r["downloaded_bytes"] or 0),
                 speed_text="Paused",
                 created_at=r["created_at"] or "",
+                time_range=(r["time_range"] if "time_range" in r.keys() else "") or "",
             )
             self.active_tasks[t.task_id] = t
             self.db.upsert_task(t)
@@ -115,15 +130,18 @@ class TaskManager(QObject):
         self.tasks_changed.emit()
 
         def on_progress(updated_task: DownloadTask):
-            if updated_task.status in (
-                DownloadStatus.PAUSED,
-                DownloadStatus.COMPLETED,
-                DownloadStatus.FAILED,
-                DownloadStatus.CANCELLED,
-            ):
-                self.db.upsert_task(updated_task)
-                self.tasks_changed.emit()
-            self.task_updated.emit(updated_task)
+            try:
+                if updated_task.status in (
+                    DownloadStatus.PAUSED,
+                    DownloadStatus.COMPLETED,
+                    DownloadStatus.FAILED,
+                    DownloadStatus.CANCELLED,
+                ):
+                    self.db.upsert_task(updated_task)
+                    self.tasks_changed.emit()
+                self.task_updated.emit(updated_task)
+            except RuntimeError:
+                pass
 
         worker = _DownloadWorker(
             self.engine,

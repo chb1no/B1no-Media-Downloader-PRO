@@ -1,6 +1,6 @@
 {
-  "latest_version": "1.2.0",
-  "release_date": "2026-12-04",
-  "download_url": "https://github.com/chb1no/B1no-Media-Downloader-PRO/releases/download/v1.2.0/B1no_Media_Downloader_PRO_v1.2.0_Setup.exe",
-  "release_notes": "Added Media Studio Converter & Trimmer, Standard H.264 (MP4) mode, dynamic resolution selector (up to 4K 2160p), output folder & disk space check, and NVIDIA NVENC GPU acceleration with automatic CPU fallback."
+  "latest_version": "1.3.0",
+  "release_date": "2026-12-05",
+  "download_url": "https://github.com/chb1no/B1no-Media-Downloader-PRO/releases/download/v1.3.0/b1no_Media_v1.3.0_Setup.exe",
+  "release_notes": "Rebranded to b1no Media v1.3.0 with [b1] icons (.ico/.icns/.png), cross-platform Windows/macOS path foundation (core/paths.py), and automatic SQLite database migration."
 }

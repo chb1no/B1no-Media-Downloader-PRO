@@ -4,7 +4,7 @@ setlocal EnableExtensions
 cd /d "%~dp0"
 
 echo ========================================================
-echo   B1no Media Downloader PRO v1.2.0 - Release Builder
+echo   b1no Media v1.3.0 - Release Builder
 echo ========================================================
 
 for /f "delims=" %%I in ('python -c "import sys; print(sys.base_prefix)"') do set "PY_BASE=%%I"
@@ -23,7 +23,7 @@ python -m nuitka ^
     --enable-plugin=pyside6 ^
     --windows-icon-from-ico=assets\app_icon.ico ^
     --output-dir=dist ^
-    --output-filename=B1no_Media_Downloader_PRO.exe ^
+    --output-filename=b1no_Media.exe ^
     --include-data-dir=assets=assets ^
     --include-data-dir=browser_extension=browser_extension ^
     --include-data-files=bin\*.*=bin/ ^

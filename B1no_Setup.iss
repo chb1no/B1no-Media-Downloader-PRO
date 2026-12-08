@@ -1,7 +1,7 @@
-#define MyAppName "B1no Media Downloader PRO"
-#define MyAppVersion "1.2.0"
-#define MyAppPublisher "B1no"
-#define MyAppExeName "B1no_Media_Downloader_PRO.exe"
+#define MyAppName "b1no Media"
+#define MyAppVersion "1.3.0"
+#define MyAppPublisher "b1no"
+#define MyAppExeName "b1no_Media.exe"
 
 [Setup]
 AppId={{9A4F7B21-6E3C-4D8A-B190-5F2C8E1D4A77}
@@ -19,7 +19,7 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=dist
-OutputBaseFilename=B1no_Media_Downloader_PRO_v{#MyAppVersion}_Setup
+OutputBaseFilename=b1no_Media_v{#MyAppVersion}_Setup
 SolidCompression=yes
 WizardStyle=modern
 

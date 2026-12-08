@@ -15,6 +15,7 @@ from qfluentwidgets import (
 )
 from ui.theme import CYAN, FONT_UI
 from widgets.neon_widgets import NeonCard
+from core.engines.ytdlp_engine import normalize_input_url
 from core.models import DownloadTask
 from app.task_manager import TaskManager
 
@@ -23,9 +24,10 @@ class PlaylistPage(QWidget):
     def __init__(self, task_manager: TaskManager):
         super().__init__()
         self.task_manager = task_manager
-        self.save_dir = str(Path.home() / "Downloads")
+        self.save_dir = self.task_manager.db.get_setting("save_dir", str(Path.home() / "Downloads"))
         self.checkboxes: list[tuple[CheckBox, dict]] = []
         self.playlist_title = "Playlist"
+        self.playlist_platform = "YOUTUBE"
 
         self._build()
         self.task_manager.playlist_loaded.connect(self._on_playlist_loaded)
@@ -50,7 +52,9 @@ class PlaylistPage(QWidget):
         row1 = QHBoxLayout()
         row1.setSpacing(10)
         self.url_input = LineEdit()
-        self.url_input.setPlaceholderText("YouTube Playlist URL хуулж тавина уу (https://www.youtube.com/playlist?list=...)...")
+        self.url_input.setPlaceholderText(
+            "YouTube Playlist, Channel (@handle, /videos, /streams) эсвэл жагсаалтын URL оруулна уу..."
+        )
         self.url_input.setClearButtonEnabled(True)
         self.url_input.setFixedHeight(40)
 
@@ -78,7 +82,7 @@ class PlaylistPage(QWidget):
             b.setFixedHeight(34)
 
         self.fmt_combo = ComboBox()
-        self.fmt_combo.addItems(["BEST", "1080p", "720p", "480p", "MP3 HQ", "MP3"])
+        self.fmt_combo.addItems(["BEST", "2160p", "1440p", "1080p", "720p", "480p", "360p", "MP3 HQ", "MP3"])
         self.fmt_combo.setFixedHeight(34)
         self.fmt_combo.setMinimumWidth(115)
 
@@ -130,10 +134,11 @@ class PlaylistPage(QWidget):
             self.btn_folder.setText(self.save_dir)
 
     def _on_load(self):
-        url = self.url_input.text().strip()
+        url = normalize_input_url(self.url_input.text())
         if not url:
-            self.status_lbl.setText("Playlist URL оруулна уу!")
+            self.status_lbl.setText("Playlist эсвэл сувгийн URL оруулна уу!")
             return
+        self.url_input.setText(url)
         self.btn_load.setEnabled(False)
         self.btn_load.setText("LOADING...")
         self.status_lbl.setText("Жагсаалтыг татаж байна...")
@@ -154,6 +159,7 @@ class PlaylistPage(QWidget):
             return
 
         self.playlist_title = res.get("playlist_title") or "Playlist"
+        self.playlist_platform = res.get("platform") or "YOUTUBE"
         videos = res.get("videos") or []
         self.status_lbl.setText(f"{self.playlist_title} — Нийт {len(videos)} видео")
 
@@ -165,6 +171,7 @@ class PlaylistPage(QWidget):
             cl.setContentsMargins(14, 10, 14, 10)
 
             cb = CheckBox(f"#{v['index']:02d}   {v['title'][:75]}")
+            cb.setToolTip(f"{v['title']}\n{v['url']}")
             cb.setChecked(True)
             dur = CaptionLabel(v["duration"])
             dur.setStyleSheet(f"color:{CYAN};font-size:12px;font-weight:700;background:transparent;")
@@ -191,7 +198,7 @@ class PlaylistPage(QWidget):
                 format_code=fmt,
                 save_dir=self.save_dir,
                 title=v["title"],
-                platform="YOUTUBE",
+                platform=v.get("platform") or self.playlist_platform or "YOUTUBE",
                 duration=v["duration"],
                 resolution=fmt,
             )

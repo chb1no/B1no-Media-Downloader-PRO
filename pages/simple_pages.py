@@ -1,7 +1,9 @@
+import sys
 from typing import Callable, Optional
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout
+from PySide6.QtGui import QPixmap
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel
 from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
@@ -14,6 +16,7 @@ from qfluentwidgets import (
     MessageBoxBase,
     PrimaryPushButton,
     ProgressBar,
+    PushButton,
     StrongBodyLabel,
     SubtitleLabel,
     TitleLabel,
@@ -22,9 +25,11 @@ from core.updater import (
     APP_VERSION,
     UpdateCheckerThread,
     UpdateDownloaderThread,
+    YtDlpUpdaterThread,
+    get_ytdlp_version,
     launch_installer_and_quit,
 )
-from ui.theme import CYAN, GREEN, MUTED, TEXT, create_app_icon
+from ui.theme import CYAN, GREEN, MUTED, TEXT, create_app_icon, resolve_asset_path
 from widgets.neon_widgets import NeonCard
 
 
@@ -219,6 +224,7 @@ class AboutPage(QWidget):
         super().__init__()
         self._on_before_exit = on_before_exit
         self._checker: Optional[UpdateCheckerThread] = None
+        self._ytdlp_updater: Optional[YtDlpUpdaterThread] = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -229,13 +235,22 @@ class AboutPage(QWidget):
         hl.setContentsMargins(26, 24, 26, 24)
         hl.setSpacing(18)
 
-        logo = IconWidget(create_app_icon(), hero)
-        logo.setFixedSize(56, 56)
+        png_path = resolve_asset_path("assets/app_icon.png")
+        if png_path.exists():
+            logo = QLabel(hero)
+            logo.setFixedSize(56, 56)
+            logo.setStyleSheet("background:transparent;")
+            pix = QPixmap(str(png_path)).scaled(56, 56, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            logo.setPixmap(pix)
+        else:
+            logo = IconWidget(create_app_icon(), hero)
+            logo.setFixedSize(56, 56)
 
         text_col = QVBoxLayout()
         text_col.setSpacing(4)
-        title = TitleLabel("B1no Media Downloader PRO")
-        sub = BodyLabel(f"Windows 11 Fluent 2 Edition  •  v{APP_VERSION}")
+        title = TitleLabel("b1no Media")
+        platform_label = "macOS" if sys.platform == "darwin" else "Windows 11"
+        sub = BodyLabel(f"{platform_label} Fluent 2 Edition  •  v{APP_VERSION}")
         sub.setStyleSheet(f"color:{CYAN};font-size:13px;font-weight:600;background:transparent;")
         desc = CaptionLabel(
             "Олон платформ, HLS/m3u8 урсгал баригч, плейлист бөөнөөр татах, хурд хязгаарлагч болон SQLite түүхийн удирдлага."
@@ -257,11 +272,26 @@ class AboutPage(QWidget):
         update_row.addWidget(self.btn_check_update)
         update_row.addWidget(self.update_status_lbl, 1)
 
+        ytdlp_row = QHBoxLayout()
+        ytdlp_row.setContentsMargins(0, 4, 0, 0)
+        ytdlp_row.setSpacing(12)
+
+        self.btn_update_ytdlp = PushButton(FIF.CLOUD_DOWNLOAD, "yt-dlp хөдөлгүүр шинэчлэх", hero)
+        self.btn_update_ytdlp.setCursor(Qt.PointingHandCursor)
+        self.btn_update_ytdlp.clicked.connect(self.update_ytdlp_engine)
+
+        self.ytdlp_status_lbl = CaptionLabel(f"yt-dlp хөдөлгүүр: v{get_ytdlp_version()}", hero)
+        self.ytdlp_status_lbl.setStyleSheet(f"color:{MUTED};font-size:12px;background:transparent;")
+
+        ytdlp_row.addWidget(self.btn_update_ytdlp)
+        ytdlp_row.addWidget(self.ytdlp_status_lbl, 1)
+
         text_col.addWidget(title)
         text_col.addWidget(sub)
         text_col.addSpacing(4)
         text_col.addWidget(desc)
         text_col.addLayout(update_row)
+        text_col.addLayout(ytdlp_row)
 
         hl.addWidget(logo, 0, Qt.AlignTop)
         hl.addLayout(text_col, 1)
@@ -355,5 +385,48 @@ class AboutPage(QWidget):
             isClosable=True,
             position=InfoBarPosition.TOP_RIGHT,
             duration=4000,
+            parent=self.window() or self,
+        )
+
+    def update_ytdlp_engine(self):
+        if self._ytdlp_updater is not None and self._ytdlp_updater.isRunning():
+            return
+        self.btn_update_ytdlp.setEnabled(False)
+        self.ytdlp_status_lbl.setText("yt-dlp хөдөлгүүр шинэчилж байна...")
+        self.ytdlp_status_lbl.setStyleSheet(f"color:{CYAN};font-size:12px;background:transparent;")
+
+        self._ytdlp_updater = YtDlpUpdaterThread(parent=self)
+        self._ytdlp_updater.progress_message.connect(self.ytdlp_status_lbl.setText)
+        self._ytdlp_updater.finished_ok.connect(self._on_ytdlp_update_ok)
+        self._ytdlp_updater.failed.connect(self._on_ytdlp_update_failed)
+        self._ytdlp_updater.finished.connect(self._on_ytdlp_update_finished)
+        self._ytdlp_updater.start()
+
+    def _on_ytdlp_update_finished(self):
+        self.btn_update_ytdlp.setEnabled(True)
+
+    def _on_ytdlp_update_ok(self, msg: str):
+        self.ytdlp_status_lbl.setText(msg)
+        self.ytdlp_status_lbl.setStyleSheet(f"color:{GREEN};font-size:12px;background:transparent;")
+        InfoBar.success(
+            title="yt-dlp хөдөлгүүр",
+            content=msg,
+            orient=Qt.Horizontal,
+            isClosable=True,
+            position=InfoBarPosition.TOP_RIGHT,
+            duration=4000,
+            parent=self.window() or self,
+        )
+
+    def _on_ytdlp_update_failed(self, err: str):
+        self.ytdlp_status_lbl.setText(f"yt-dlp шинэчлэл амжилтгүй: {err[:90]}")
+        self.ytdlp_status_lbl.setStyleSheet(f"color:{MUTED};font-size:12px;background:transparent;")
+        InfoBar.warning(
+            title="yt-dlp шинэчлэл амжилтгүй",
+            content=err[:200],
+            orient=Qt.Horizontal,
+            isClosable=True,
+            position=InfoBarPosition.TOP_RIGHT,
+            duration=4500,
             parent=self.window() or self,
         )

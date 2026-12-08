@@ -17,6 +17,7 @@ from qfluentwidgets import (
 )
 from ui.theme import CYAN, FONT_UI, GREEN, MUTED, ORANGE, RED, TEXT
 from widgets.neon_widgets import NeonCard
+from core.paths import reveal_in_folder
 from core.models import DownloadTask, DownloadStatus
 from app.task_manager import TaskManager
 from database.db_manager import DatabaseManager
@@ -127,11 +128,12 @@ class TaskRowWidget(CardWidget):
             self._open_folder()
 
     def _open_folder(self):
-        target = self.task.save_dir or str(Path.home() / "Downloads")
         if self.task.file_path and Path(self.task.file_path).exists():
-            target = str(Path(self.task.file_path).parent)
+            reveal_in_folder(self.task.file_path)
+            return
+        target = self.task.save_dir or str(Path.home() / "Downloads")
         if os.path.exists(target):
-            QDesktopServices.openUrl(QUrl.fromLocalFile(target))
+            reveal_in_folder(target)
 
     def _cancel_or_remove(self):
         if self.task.status in (DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED):

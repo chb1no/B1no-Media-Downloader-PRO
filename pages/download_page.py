@@ -1,5 +1,7 @@
+import logging
+import urllib.request
 from pathlib import Path
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QRunnable, QThreadPool, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPixmap
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
@@ -19,12 +21,19 @@ from qfluentwidgets import (
     StrongBodyLabel,
     SubtitleLabel,
     Theme,
+    ToolButton,
 )
 from ui.theme import CYAN, FONT_UI, GREEN, MUTED, ORANGE, RED, TEXT
 from widgets.neon_widgets import NeonCard, NeonButton, ProgressRing, GraphWidget
+from widgets.range_slider import RangeSlider
+from core.engines.ytdlp_engine import normalize_input_url
+from core.ffmpeg_tools import format_timecode, parse_timecode
 from core.models import DownloadTask, DownloadStatus
+from core.paths import reveal_in_folder
 from app.task_manager import TaskManager
 from database.db_manager import DatabaseManager
+
+logger = logging.getLogger("B1noApp")
 
 
 class SoftButton(PushButton):
@@ -110,7 +119,36 @@ class FormatCard(QPushButton):
             self._refresh_text_style()
 
 
+class _StoryboardSheetWorker(QRunnable):
+    """Fetch a single storyboard JPEG sheet asynchronously without blocking the UI thread."""
+
+    def __init__(self, gen_id: int, sheet_idx: int, url: str, headers: dict, callback):
+        super().__init__()
+        self.gen_id = gen_id
+        self.sheet_idx = sheet_idx
+        self.url = url
+        self.headers = dict(headers or {})
+        self.callback = callback
+
+    def run(self):
+        raw = b""
+        try:
+            hdrs = {"User-Agent": "Mozilla/5.0"}
+            hdrs.update(self.headers)
+            req = urllib.request.Request(self.url, headers=hdrs)
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                raw = resp.read()
+        except Exception as exc:
+            logger.debug("Storyboard sheet fetch failed (sheet=%s): %s", self.sheet_idx, exc)
+        try:
+            self.callback(self.gen_id, self.sheet_idx, raw)
+        except Exception:
+            pass
+
+
 class DownloadPage(QWidget):
+    _storyboard_sheet_ready = Signal(int, int, bytes)
+
     def __init__(self, task_manager: TaskManager, db: DatabaseManager):
         super().__init__()
         self.db = db
@@ -118,6 +156,13 @@ class DownloadPage(QWidget):
         self.save_dir = str(Path.home() / "Downloads")
         self.current_task_id: str | None = None
         self.analyzed_meta: dict = {}
+        self._video_duration_sec: int = 0
+        self._syncing_range: bool = False
+        self._storyboard_meta: dict | None = None
+        self._storyboard_sheets: dict[int, QPixmap] = {}
+        self._storyboard_inflight: set[tuple[int, int]] = set()
+        self._storyboard_gen: int = 0
+        self._fallback_preview_pm: QPixmap | None = None
 
         self._build()
         self._connect_signals()
@@ -164,7 +209,7 @@ class DownloadPage(QWidget):
         url_row = QHBoxLayout()
         url_row.setSpacing(10)
         self.url_input = LineEdit()
-        self.url_input.setPlaceholderText("Paste YouTube or Video URL...")
+        self.url_input.setPlaceholderText("Paste YouTube, Telegram (t.me/...), or Video URL...")
         self.url_input.setClearButtonEnabled(True)
         self.url_input.setFixedHeight(40)
 
@@ -231,7 +276,7 @@ class DownloadPage(QWidget):
         fmt_hdr.addStretch()
         self.chk_premiere_h264 = CheckBox("Стандарт H.264 (MP4)")
         self.chk_premiere_h264.setToolTip(
-            "AV1/VP9/HEVC биш бүх монтаж болон тоглуулагчид гацахгүй H.264 + AAC MP4 болгож татах/хөрвүүлнэ (нягтралыг унагахгүй)."
+            "AV1/VP9/HEVC биш бүх төхөөрөмжид нийцтэй H.264 + AAC MP4 болгож татах/хөрвүүлнэ (нягтралыг унагахгүй)."
         )
         fmt_hdr.addWidget(self.chk_premiere_h264)
         fl.addLayout(fmt_hdr)
@@ -262,6 +307,108 @@ class DownloadPage(QWidget):
             grid.addWidget(fc, i // 5, i % 5)
         fl.addLayout(grid)
         self._apply_available_heights(None)
+
+        codec_row = QHBoxLayout()
+        codec_row.setSpacing(10)
+        lbl_vcodec = CaptionLabel("Видео кодек:")
+        lbl_vcodec.setStyleSheet(f"color:{MUTED};font-size:12px;font-weight:600;background:transparent;")
+        self.video_codec_combo = ComboBox()
+        for label, data in (("Auto", "auto"), ("AV1", "av1"), ("VP9", "vp9"), ("H.264", "h264")):
+            self.video_codec_combo.addItem(label, userData=data)
+        self.video_codec_combo.setCurrentIndex(0)
+        self.video_codec_combo.setFixedWidth(134)
+        self.video_codec_combo.setToolTip(
+            "Видео урсгалын кодекийн давуу сонголт (Auto, AV1, VP9 эсвэл H.264)."
+        )
+
+        lbl_acodec = CaptionLabel("Аудио:")
+        lbl_acodec.setStyleSheet(f"color:{MUTED};font-size:12px;font-weight:600;background:transparent;")
+        self.audio_codec_combo = ComboBox()
+        for label, data in (
+            ("Auto (AAC)", "auto"),
+            ("AAC", "aac"),
+            ("Opus (MKV)", "opus"),
+            ("Дуугүй (Skip)", "skip"),
+        ):
+            self.audio_codec_combo.addItem(label, userData=data)
+        self.audio_codec_combo.setCurrentIndex(0)
+        self.audio_codec_combo.setFixedWidth(152)
+        self.audio_codec_combo.setToolTip(
+            "Auto (AAC)/AAC нь .mp4 Movies & TV-тэй бүрэн нийцнэ; Opus (MKV) анхны Opus-аар; Дуугүй (Skip) аудиогүй татна."
+        )
+
+        self.audio_stream_lbl = CaptionLabel("")
+        self.audio_stream_lbl.setStyleSheet(f"color:{CYAN};font-size:11px;font-weight:600;background:transparent;")
+
+        codec_row.addWidget(lbl_vcodec)
+        codec_row.addWidget(self.video_codec_combo)
+        codec_row.addSpacing(8)
+        codec_row.addWidget(lbl_acodec)
+        codec_row.addWidget(self.audio_codec_combo)
+        codec_row.addSpacing(6)
+        codec_row.addWidget(self.audio_stream_lbl, 1)
+        fl.addLayout(codec_row)
+
+        range_wrap = QVBoxLayout()
+        range_wrap.setSpacing(6)
+
+        range_top = QHBoxLayout()
+        range_top.setSpacing(8)
+        self.chk_time_range = CheckBox("Хэсэгчлэн татах (Цагийн муж)")
+        self.chk_time_range.setChecked(False)
+        range_hint = CaptionLabel("Формат: 19:04, 1144 эсвэл 00:19:04 (хоосон = бүтнээр нь)")
+        range_hint.setStyleSheet(f"color:{MUTED};font-size:11px;background:transparent;")
+        range_top.addWidget(self.chk_time_range)
+        range_top.addWidget(range_hint, 1)
+
+        self.range_slider = RangeSlider()
+        self.range_slider.setRangeLimit(0, 0)
+        self.range_slider.setVisible(False)
+        self.range_slider.setEnabled(False)
+
+        range_row = QHBoxLayout()
+        range_row.setSpacing(5)
+        self.range_start_edit = LineEdit()
+        self.range_start_edit.setPlaceholderText("00:00 / сек")
+        self.range_start_edit.setFixedSize(92, 30)
+        self.range_start_edit.setEnabled(False)
+        self.range_dash_lbl = CaptionLabel("—")
+        self.range_dash_lbl.setStyleSheet(f"color:{MUTED};font-weight:700;background:transparent;")
+        self.range_end_edit = LineEdit()
+        self.range_end_edit.setPlaceholderText("19:04 / сек")
+        self.range_end_edit.setFixedSize(92, 30)
+        self.range_end_edit.setEnabled(False)
+
+        self._range_step_buttons: list[PushButton] = []
+
+        def _make_step_btn(label: str, target_edit: LineEdit, delta: float) -> PushButton:
+            b = PushButton(label)
+            b.setFixedSize(44, 28)
+            b.setEnabled(False)
+            b.setStyleSheet(
+                f"QPushButton{{font-size:11px;padding:0px 4px;border-radius:6px;color:{TEXT};"
+                "background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.12);}"
+                "QPushButton:hover{background:rgba(255,255,255,0.14);}"
+                "QPushButton:disabled{color:rgba(255,255,255,0.28);}"
+            )
+            b.clicked.connect(lambda _=False, ed=target_edit, d=delta: self._adjust_range_input(ed, d))
+            self._range_step_buttons.append(b)
+            return b
+
+        range_row.addWidget(self.range_start_edit)
+        for lbl, delta in (("-10s", -10.0), ("+10s", 10.0), ("+1m", 60.0)):
+            range_row.addWidget(_make_step_btn(lbl, self.range_start_edit, delta))
+        range_row.addWidget(self.range_dash_lbl)
+        range_row.addWidget(self.range_end_edit)
+        for lbl, delta in (("-10s", -10.0), ("+10s", 10.0), ("+1m", 60.0)):
+            range_row.addWidget(_make_step_btn(lbl, self.range_end_edit, delta))
+        range_row.addStretch()
+
+        range_wrap.addLayout(range_top)
+        range_wrap.addWidget(self.range_slider)
+        range_wrap.addLayout(range_row)
+        fl.addLayout(range_wrap)
+
         center.addWidget(fmt)
 
         # 4. SAVE FOLDER
@@ -390,11 +537,17 @@ class DownloadPage(QWidget):
         self.btn_pause.clicked.connect(self._on_pause_resume_clicked)
         self.btn_cancel.clicked.connect(self._on_cancel_clicked)
         self.cookie_combo.currentTextChanged.connect(self._on_cookie_changed)
-        self.url_input.textChanged.connect(lambda _t: self._apply_available_heights(None))
+        self.url_input.textChanged.connect(self._on_url_changed)
+        self.format_group.buttonClicked.connect(lambda _b: self._sync_codec_controls())
+        self.chk_time_range.stateChanged.connect(self._sync_time_range_inputs)
+        self.range_slider.rangeChanged.connect(self._on_range_slider_changed)
+        self.range_start_edit.textChanged.connect(self._on_range_text_edited)
+        self.range_end_edit.textChanged.connect(self._on_range_text_edited)
 
         self.task_manager.analyze_finished.connect(self._on_analyze_done)
         self.task_manager.task_updated.connect(self._on_task_updated)
         self.task_manager.tasks_changed.connect(self._refresh_recent)
+        self._storyboard_sheet_ready.connect(self._on_storyboard_sheet_ready)
 
     def _on_cookie_changed(self, text: str):
         mapping = {"Chrome": "chrome", "Edge": "edge", "Firefox": "firefox"}
@@ -415,6 +568,225 @@ class DownloadPage(QWidget):
         btn = self.format_group.checkedButton()
         return getattr(btn, "format_key", "BEST")
 
+    def _selected_video_codec(self) -> str:
+        data = self.video_codec_combo.currentData()
+        if data in ("auto", "av1", "vp9", "h264"):
+            return data
+        txt = self.video_codec_combo.currentText()
+        if txt.startswith("AV1"):
+            return "av1"
+        if txt.startswith("VP9"):
+            return "vp9"
+        if txt.startswith("H.264"):
+            return "h264"
+        return "auto"
+
+    def _selected_audio_codec(self) -> str:
+        data = self.audio_codec_combo.currentData()
+        if data in ("auto", "aac", "opus", "skip"):
+            return data
+        txt = self.audio_codec_combo.currentText()
+        if txt.startswith("AAC"):
+            return "aac"
+        if txt.startswith("Opus"):
+            return "opus"
+        if "Skip" in txt or "Дуугүй" in txt:
+            return "skip"
+        return "auto"
+
+    def _sync_codec_controls(self):
+        fmt = self._selected_format()
+        is_audio_only = fmt in ("MP3", "MP3 HQ")
+        self.video_codec_combo.setEnabled(not is_audio_only)
+        self.audio_codec_combo.setEnabled(not is_audio_only)
+        self.chk_premiere_h264.setEnabled(not is_audio_only)
+        if is_audio_only:
+            self.audio_stream_lbl.setText("MP3 хөрвүүлэлт")
+            return
+
+        codec_items = ((1, "av1", "AV1"), (2, "vp9", "VP9"), (3, "h264", "H.264"))
+        height_vcodecs = (self.analyzed_meta or {}).get("height_vcodecs") or {}
+        supported: list[str] | None = None
+        tier_label = fmt
+        if height_vcodecs:
+            if fmt.endswith("p"):
+                supported = height_vcodecs.get(fmt[:-1])
+            elif fmt == "BEST":
+                avail = (self.analyzed_meta or {}).get("available_heights") or []
+                if avail:
+                    top_h = max(int(h) for h in avail)
+                    tier_label = f"{top_h}p"
+                    supported = height_vcodecs.get(str(top_h)) or height_vcodecs.get("all")
+                else:
+                    supported = height_vcodecs.get("all")
+
+        allowed = set(supported) if isinstance(supported, list) and len(supported) > 0 else None
+        prev_idx = self.video_codec_combo.currentIndex()
+        prev_label = codec_items[prev_idx - 1][2] if 1 <= prev_idx <= len(codec_items) else self.video_codec_combo.currentText()
+
+        self.video_codec_combo.setItemEnabled(0, True)
+        self.video_codec_combo.setItemText(0, "Auto")
+        for idx, fam, label in codec_items:
+            can_use = True if allowed is None else (fam in allowed)
+            self.video_codec_combo.setItemEnabled(idx, can_use)
+            self.video_codec_combo.setItemText(idx, label if can_use else f"{label} (байхгүй)")
+
+        if allowed is not None:
+            avail_names = ", ".join(lbl for _i, f, lbl in codec_items if f in allowed)
+            self.video_codec_combo.setToolTip(
+                f"{tier_label} нягтрал дээр боломжтой кодекүүд: {avail_names} (Auto = хамгийн тохиромжтой нь)."
+            )
+            if prev_idx > 0 and not self.video_codec_combo.items[prev_idx].isEnabled:
+                self.video_codec_combo.setCurrentIndex(0)
+                logger.info(
+                    "DownloadPage auto-switched video_codec from %s to Auto (%s only supports %s)",
+                    prev_label,
+                    tier_label,
+                    avail_names,
+                )
+                if (self.analyzed_meta or {}).get("ok") and self.current_task_id is None:
+                    self.preview_sub.setStyleSheet(f"color:{ORANGE};font-size:12px;background:transparent;")
+                    self.preview_sub.setText(
+                        f"{tier_label} дээр {prev_label} урсгал байхгүй ({avail_names}) тул кодекийг Auto болголоо."
+                    )
+        else:
+            self.video_codec_combo.setToolTip(
+                "Видео урсгалын кодекийн давуу сонголт (Auto, AV1, VP9 эсвэл H.264)."
+            )
+
+        # Sync audio stream info and Opus availability
+        audio_info = (self.analyzed_meta or {}).get("audio_info") or {}
+        if audio_info:
+            summary = audio_info.get("summary") or ""
+            has_audio = bool(audio_info.get("has_audio", True))
+            acodecs = set(audio_info.get("acodecs") or [])
+            self.audio_stream_lbl.setText(f"Эх урсгал: {summary}" if summary else "")
+            if not has_audio:
+                for a_idx, a_txt in ((0, "Auto (байхгүй)"), (1, "AAC (байхгүй)"), (2, "Opus (байхгүй)")):
+                    self.audio_codec_combo.setItemEnabled(a_idx, False)
+                    self.audio_codec_combo.setItemText(a_idx, a_txt)
+                self.audio_codec_combo.setItemEnabled(3, True)
+                self.audio_codec_combo.setCurrentIndex(3)
+                self.audio_codec_combo.setToolTip("Энэ видео аудио урсгалгүй (Video only) байна.")
+            else:
+                self.audio_codec_combo.setItemEnabled(0, True)
+                self.audio_codec_combo.setItemText(0, "Auto (AAC)")
+                self.audio_codec_combo.setItemEnabled(1, True)
+                self.audio_codec_combo.setItemText(1, "AAC")
+                has_opus = "opus" in acodecs if acodecs else True
+                self.audio_codec_combo.setItemEnabled(2, has_opus)
+                self.audio_codec_combo.setItemText(2, "Opus (MKV)" if has_opus else "Opus (байхгүй)")
+                self.audio_codec_combo.setItemEnabled(3, True)
+                if self.audio_codec_combo.currentIndex() == 2 and not has_opus:
+                    self.audio_codec_combo.setCurrentIndex(0)
+                self.audio_codec_combo.setToolTip(
+                    f"Эх аудио: {summary}. Auto (AAC)/AAC нь .mp4 Movies & TV-тэй бүрэн нийцнэ; Дуугүй (Skip) аудиогүй татна."
+                )
+        else:
+            self.audio_stream_lbl.setText("")
+            for a_idx, a_txt in ((0, "Auto (AAC)"), (1, "AAC"), (2, "Opus (MKV)"), (3, "Дуугүй (Skip)")):
+                self.audio_codec_combo.setItemEnabled(a_idx, True)
+                self.audio_codec_combo.setItemText(a_idx, a_txt)
+            self.audio_codec_combo.setToolTip(
+                "Auto (AAC)/AAC нь .mp4 Movies & TV-тэй бүрэн нийцнэ; Opus (MKV) анхны Opus-аар; Дуугүй (Skip) аудиогүй татна."
+            )
+
+    def _reset_preview_state(self):
+        self._storyboard_gen += 1
+        self._storyboard_meta = None
+        self._storyboard_sheets.clear()
+        self._storyboard_inflight.clear()
+        self._fallback_preview_pm = None
+        self.range_slider.setPreviewProvider(None)
+
+    def _setup_range_preview(self, storyboard_meta: dict | None, fallback_pm: QPixmap | None):
+        self._storyboard_gen += 1
+        self._storyboard_meta = storyboard_meta if (storyboard_meta and storyboard_meta.get("fragments")) else None
+        self._storyboard_sheets.clear()
+        self._storyboard_inflight.clear()
+        self._fallback_preview_pm = fallback_pm if (fallback_pm and not fallback_pm.isNull()) else None
+        if self._storyboard_meta is not None or self._fallback_preview_pm is not None:
+            self.range_slider.setPreviewProvider(self._provide_range_preview)
+        else:
+            self.range_slider.setPreviewProvider(None)
+
+    def _fetch_storyboard_sheet_async(self, sheet_idx: int):
+        if not self._storyboard_meta:
+            return
+        frags = self._storyboard_meta.get("fragments") or []
+        if not (0 <= sheet_idx < len(frags)):
+            return
+        key = (self._storyboard_gen, sheet_idx)
+        if sheet_idx in self._storyboard_sheets or key in self._storyboard_inflight:
+            return
+        url = frags[sheet_idx].get("url") or ""
+        if not url:
+            return
+        self._storyboard_inflight.add(key)
+        worker = _StoryboardSheetWorker(
+            self._storyboard_gen,
+            sheet_idx,
+            url,
+            self._storyboard_meta.get("headers") or {},
+            self._storyboard_sheet_ready.emit,
+        )
+        QThreadPool.globalInstance().start(worker)
+
+    def _on_storyboard_sheet_ready(self, gen_id: int, sheet_idx: int, raw: bytes):
+        self._storyboard_inflight.discard((gen_id, sheet_idx))
+        if gen_id != self._storyboard_gen or not raw:
+            return
+        pm = QPixmap()
+        if pm.loadFromData(raw) and not pm.isNull():
+            self._storyboard_sheets[sheet_idx] = pm
+            self.range_slider.refreshPreview()
+
+    def _provide_range_preview(self, sec: int) -> QPixmap | None:
+        sb = self._storyboard_meta
+        if sb:
+            interval = float(sb.get("interval") or 0.0)
+            cols = int(sb.get("columns") or 0)
+            rows = int(sb.get("rows") or 0)
+            fps_sheet = int(sb.get("frames_per_sheet") or (cols * rows))
+            frags = sb.get("fragments") or []
+            if interval > 0 and cols > 0 and rows > 0 and fps_sheet > 0 and frags:
+                frame_idx = max(0, int(sec / interval))
+                sheet_idx = min(len(frags) - 1, frame_idx // fps_sheet)
+                sheet = self._storyboard_sheets.get(sheet_idx)
+                if sheet is not None and not sheet.isNull():
+                    local = frame_idx % fps_sheet
+                    col = local % cols
+                    row = local // cols
+                    fw = sheet.width() // cols
+                    fh = sheet.height() // rows
+                    if fw > 0 and fh > 0:
+                        # Pre-warm adjacent sheet in background cache without blocking drag
+                        if sheet_idx + 1 < len(frags):
+                            self._fetch_storyboard_sheet_async(sheet_idx + 1)
+                        return sheet.copy(col * fw, row * fh, fw, fh)
+                self._fetch_storyboard_sheet_async(sheet_idx)
+        return self._fallback_preview_pm
+
+    def accept_clipboard_url(self, url: str):
+        """Paste a monitored clipboard URL and automatically launch ANALYZE."""
+        clean = normalize_input_url(url)
+        if not clean:
+            return
+        if self.url_input.text().strip() == clean and (not self.btn_analyze.isEnabled() or bool(self.analyzed_meta)):
+            return
+        self.url_input.setText(clean)
+        self._on_analyze()
+
+    def _on_url_changed(self, _text: str):
+        self.analyzed_meta = {}
+        self._apply_available_heights(None)
+        self._sync_codec_controls()
+        self._reset_preview_state()
+        self._video_duration_sec = 0
+        self.range_slider.setRangeLimit(0, 0)
+        self.range_slider.setEnabled(False)
+        self.range_slider.setVisible(False)
+
     def _apply_available_heights(self, available_heights: set[int] | None):
         always_enabled = {"BEST", "MP3 HQ", "MP3"}
         for key, card in self.format_buttons.items():
@@ -432,14 +804,102 @@ class DownloadPage(QWidget):
         if checked is not None and not checked.isEnabled():
             self.format_buttons["BEST"].setChecked(True)
 
-    def _on_analyze(self):
-        url = self.url_input.text().strip()
-        if not url:
-            self.status_lbl.setText("ENTER URL FIRST")
+    def _sync_time_range_inputs(self):
+        enabled = self.chk_time_range.isChecked()
+        self.range_start_edit.setEnabled(enabled)
+        self.range_end_edit.setEnabled(enabled)
+        for btn in getattr(self, "_range_step_buttons", []):
+            btn.setEnabled(enabled)
+        if self._video_duration_sec > 0:
+            self.range_slider.setEnabled(True)
+
+    def _on_range_slider_changed(self, start_sec: int, end_sec: int):
+        if self._syncing_range:
             return
+        self._syncing_range = True
+        try:
+            if not self.chk_time_range.isChecked():
+                self.chk_time_range.setChecked(True)
+            self.range_start_edit.setText(format_timecode(start_sec))
+            self.range_end_edit.setText(format_timecode(end_sec))
+        finally:
+            self._syncing_range = False
+
+    def _on_range_text_edited(self, _text: str = ""):
+        if self._syncing_range or self._video_duration_sec <= 0:
+            return
+        s_raw = self.range_start_edit.text().strip().replace("：", ":")
+        e_raw = self.range_end_edit.text().strip().replace("：", ":")
+        start_val = 0.0 if not s_raw else parse_timecode(s_raw)
+        end_val = float(self._video_duration_sec) if not e_raw else parse_timecode(e_raw)
+        if start_val is None or end_val is None:
+            return
+        lo = max(0, min(int(round(start_val)), self._video_duration_sec))
+        hi = max(lo, min(int(round(end_val)), self._video_duration_sec))
+        self._syncing_range = True
+        try:
+            self.range_slider.setRangeValues(lo, hi, emit=False)
+        finally:
+            self._syncing_range = False
+
+    def _adjust_range_input(self, line_edit: LineEdit, delta_sec: float):
+        raw = line_edit.text().strip()
+        cur = parse_timecode(raw) if raw else 0.0
+        if cur is None:
+            cur = 0.0
+        new_sec = max(0.0, cur + delta_sec)
+        if self._video_duration_sec > 0:
+            new_sec = min(new_sec, float(self._video_duration_sec))
+        line_edit.setText(format_timecode(new_sec))
+
+    def _resolve_time_range(self) -> tuple[str, str]:
+        """Return (normalized_range, error_message); empty range means full download."""
+        if not self.chk_time_range.isChecked():
+            return "", ""
+        s_raw = self.range_start_edit.text().strip().replace("：", ":")
+        e_raw = self.range_end_edit.text().strip().replace("：", ":")
+        if not s_raw and not e_raw:
+            logger.info("DownloadPage time_range enabled with empty inputs; proceeding with full download.")
+            return "", ""
+        start_sec = 0.0 if not s_raw else parse_timecode(s_raw)
+        if start_sec is None:
+            logger.warning("DownloadPage invalid start time_range input: start_raw=%r end_raw=%r", s_raw, e_raw)
+            return "", "Эхлэх цагийн формат буруу (жишээ: 19:04, 1144 эсвэл 00:19:04)."
+        if not e_raw:
+            resolved = f"{format_timecode(start_sec)}-inf"
+            logger.info("DownloadPage resolved open-ended time_range=%s (start_raw=%r)", resolved, s_raw)
+            return resolved, ""
+        end_sec = parse_timecode(e_raw)
+        if end_sec is None:
+            logger.warning("DownloadPage invalid end time_range input: start_raw=%r end_raw=%r", s_raw, e_raw)
+            return "", "Дуусах цагийн формат буруу (жишээ: 19:04, 1144 эсвэл 00:19:04)."
+        if end_sec <= start_sec:
+            logger.warning(
+                "DownloadPage rejected time_range (end <= start): start_raw=%r (%.2fs), end_raw=%r (%.2fs)",
+                s_raw,
+                start_sec,
+                e_raw,
+                end_sec,
+            )
+            return "", "Дуусах цаг нь эхлэх цагаас их байх ёстой."
+        resolved = f"{format_timecode(start_sec)}-{format_timecode(end_sec)}"
+        logger.info("DownloadPage resolved time_range=%s (start_raw=%r end_raw=%r)", resolved, s_raw, e_raw)
+        return resolved, ""
+
+    def _on_analyze(self):
+        raw = self.url_input.text()
+        url = normalize_input_url(raw)
+        if not url:
+            logger.warning("DownloadPage analyze blocked: empty or invalid URL (%r)", raw)
+            self.status_lbl.setText("ENTER URL FIRST")
+            self.preview_sub.setStyleSheet(f"color:{ORANGE};font-size:13px;background:transparent;")
+            self.preview_sub.setText("Шинжлэх холбоосоо эхлээд оруулна уу.")
+            return
+        self.url_input.setText(url)
         self.btn_analyze.setEnabled(False)
         self.btn_analyze.setText("ANALYZING...")
         self.status_lbl.setText("ANALYZING...")
+        self.preview_sub.setStyleSheet(f"color:{MUTED};font-size:13px;background:transparent;")
         self.preview_sub.setText("Медиа мэдээлэл болон өнгөц зураг татаж байна...")
         self.task_manager.analyze_url(url)
 
@@ -450,29 +910,67 @@ class DownloadPage(QWidget):
             self.analyzed_meta = res
             avail = {int(h) for h in (res.get("available_heights") or [])}
             self._apply_available_heights(avail)
+            dur_sec = int(res.get("duration_sec") or 0)
+            self._video_duration_sec = max(0, dur_sec)
+            if self._video_duration_sec > 0:
+                self.range_slider.setRangeLimit(0, self._video_duration_sec)
+                self._syncing_range = True
+                try:
+                    self.range_slider.setRangeValues(0, self._video_duration_sec, emit=False)
+                finally:
+                    self._syncing_range = False
+                self.range_slider.setVisible(True)
+                self.range_slider.setEnabled(True)
+                self._on_range_text_edited()
+            else:
+                self.range_slider.setRangeLimit(0, 0)
+                self.range_slider.setEnabled(False)
+                self.range_slider.setVisible(False)
             self.preview_title.setText(res["title"][:65])
+            self.preview_sub.setStyleSheet(f"color:{MUTED};font-size:13px;background:transparent;")
             self.preview_sub.setText("Бэлэн боллоо. Форматаа сонгоод START DOWNLOAD дарна уу.")
             self.preview_meta.setText(
                 f"Platform: {res['platform']}   |   Duration: {res['duration']}   |   "
                 f"Quality: {res['resolution']} ({res['fps']})   |   Size: {res['filesize']}"
             )
             self.status_lbl.setText("READY TO DOWNLOAD")
+            self._sync_codec_controls()
 
+            thumb_pm: QPixmap | None = None
             img_bytes = res.get("thumbnail_bytes")
             if img_bytes:
                 pix = QPixmap()
                 if pix.loadFromData(img_bytes):
+                    thumb_pm = pix
                     scaled = pix.scaled(214, 122, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
                     self.thumb_lbl.setPixmap(scaled)
                     self.thumb_lbl.setText("")
+
+            self._setup_range_preview(res.get("storyboard"), thumb_pm)
         else:
+            err_msg = res.get("error", "Unknown error")
+            logger.warning("DownloadPage analyze failed: %s", err_msg)
             self.status_lbl.setText("ANALYZE ERROR")
-            self.preview_sub.setText(f"Алдаа: {res.get('error', 'Unknown error')[:180]}")
+            self.preview_sub.setStyleSheet(f"color:{RED};font-size:13px;background:transparent;")
+            self.preview_sub.setText(f"Алдаа: {err_msg[:180]}")
 
     def _on_start_clicked(self):
-        url = self.url_input.text().strip()
+        raw_url = self.url_input.text()
+        url = normalize_input_url(raw_url)
         if not url:
+            logger.warning("DownloadPage start blocked: empty or invalid URL input (%r)", raw_url)
             self.status_lbl.setText("PASTE URL FIRST")
+            self.preview_sub.setStyleSheet(f"color:{ORANGE};font-size:13px;background:transparent;")
+            self.preview_sub.setText("Татах холбоосоо эхлээд оруулна уу.")
+            return
+        self.url_input.setText(url)
+
+        time_range, range_err = self._resolve_time_range()
+        if range_err:
+            logger.warning("DownloadPage start blocked by invalid time_range: %s", range_err)
+            self.status_lbl.setText("INVALID TIME RANGE")
+            self.preview_sub.setStyleSheet(f"color:{ORANGE};font-size:13px;background:transparent;")
+            self.preview_sub.setText(f"Цагийн муж алдаатай: {range_err}")
             return
 
         task = DownloadTask(
@@ -484,11 +982,29 @@ class DownloadPage(QWidget):
             duration=self.analyzed_meta.get("duration") or "—",
             resolution=self.analyzed_meta.get("resolution") or "—",
             premiere_h264=self.chk_premiere_h264.isChecked(),
+            time_range=time_range,
+            video_codec=self._selected_video_codec(),
+            audio_codec=self._selected_audio_codec(),
+        )
+        logger.info(
+            "DownloadPage queuing task [%s]: format=%s vcodec=%s acodec=%s premiere_h264=%s time_range=%r save_dir=%s url=%s",
+            task.task_id,
+            task.format_code,
+            task.video_codec,
+            task.audio_codec,
+            task.premiere_h264,
+            task.time_range,
+            task.save_dir,
+            task.url,
         )
         self.current_task_id = task.task_id
         self.graph.reset()
         self.ring.setValue(0)
         self.progress_bar.setValue(0)
+        self.preview_sub.setStyleSheet(f"color:{MUTED};font-size:13px;background:transparent;")
+        if time_range:
+            self.status_lbl.setText("Урсгал бэлтгэж байна...")
+            self.lbl_speed.setText("Speed: Урсгал бэлтгэж байна...")
         self.btn_pause.setIcon(FIF.PAUSE)
         self.btn_pause.setText("PAUSE")
         self.btn_pause.setVisible(True)
@@ -523,7 +1039,10 @@ class DownloadPage(QWidget):
         pct = int(task.progress)
         self.ring.setValue(pct)
         self.progress_bar.setValue(pct)
-        self.status_lbl.setText(task.status.value)
+        if task.status == DownloadStatus.DOWNLOADING and pct == 0 and task.speed_text and task.speed_text != "—":
+            self.status_lbl.setText(task.speed_text)
+        else:
+            self.status_lbl.setText(task.status.value)
         self.lbl_speed.setText(f"Speed: {task.speed_text}")
         self.lbl_eta.setText(f"ETA: {task.eta_text}")
 
@@ -552,9 +1071,15 @@ class DownloadPage(QWidget):
             self.btn_pause.setVisible(False)
             self.btn_cancel.setVisible(False)
             if task.status == DownloadStatus.FAILED:
-                self.preview_sub.setText(f"Алдаа: {task.error_message[:220]}")
+                err_msg = (task.error_message or "Таталт амжилтгүй боллоо.").strip()
+                self.preview_sub.setStyleSheet(f"color:{RED};font-size:13px;font-weight:600;background:transparent;")
+                self.preview_sub.setText(f"Алдаа: {err_msg[:260]}")
             elif task.status == DownloadStatus.COMPLETED:
+                self.preview_sub.setStyleSheet(f"color:{GREEN};font-size:13px;font-weight:600;background:transparent;")
                 self.preview_sub.setText(f"Амжилттай хадгалагдлаа: {task.file_path}")
+            else:
+                self.preview_sub.setStyleSheet(f"color:{MUTED};font-size:13px;background:transparent;")
+                self.preview_sub.setText("Таталт цуцлагдлаа.")
             self._refresh_recent()
 
     def _refresh_recent(self):
@@ -590,4 +1115,15 @@ class DownloadPage(QWidget):
 
             rl.addWidget(ico)
             rl.addWidget(lbl, 1)
+
+            f_path = r["file_path"] if "file_path" in r.keys() else ""
+            s_dir = r["save_dir"] if "save_dir" in r.keys() else ""
+            reveal_target = f_path if (f_path and Path(f_path).exists()) else (s_dir if (s_dir and Path(s_dir).exists()) else "")
+            if reveal_target:
+                btn_rev = ToolButton(FIF.FOLDER)
+                btn_rev.setFixedSize(26, 24)
+                btn_rev.setToolTip("Хавтаст харуулах (файл сонгох)")
+                btn_rev.clicked.connect(lambda _=False, p=reveal_target: reveal_in_folder(p))
+                rl.addWidget(btn_rev)
+
             self.recent_items_box.addWidget(row_w)

@@ -6,6 +6,7 @@ from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
     CardWidget,
+    CheckBox,
     ComboBox,
     FluentIcon as FIF,
     InfoBar,
@@ -183,6 +184,17 @@ class SettingsPage(QWidget):
         r5.addStretch()
         bl.addLayout(r5)
 
+        # 6. Clipboard Monitor
+        r6 = QHBoxLayout()
+        r6.setSpacing(12)
+        self.chk_clipboard_monitor = CheckBox("Идэвхтэй — хуулсан видео линкийг шууд буулгаж ANALYZE хийнэ")
+        self.chk_clipboard_monitor.setToolTip(
+            "YouTube болон дэмжигдсэн видео линк clipboard дээр хуулагдмагц цонхыг урд гаргаж ANALYZE эхлүүлнэ."
+        )
+        r6.addWidget(self._mk_label("Clipboard Monitor (Автомат линк барих):"))
+        r6.addWidget(self.chk_clipboard_monitor, 1)
+        bl.addLayout(r6)
+
         bl.addStretch()
         self.status_lbl = CaptionLabel("")
         self.status_lbl.setStyleSheet(f"color:{GREEN};font-family:'{FONT_UI}';font-size:13px;font-weight:600;background:transparent;")
@@ -223,6 +235,7 @@ class SettingsPage(QWidget):
         self.speed_spin.setValue(self._safe_int(speed_raw, 0))
         self.fmt_combo.setCurrentText(cfg.get("default_format") or "BEST")
         self.cookie_combo.setCurrentText(cfg.get("cookie_browser") or "Auto (No Cookie)")
+        self.chk_clipboard_monitor.setChecked(str(cfg.get("clipboard_monitor", "1")) != "0")
 
     def save_values(self):
         self.db.set_setting("save_dir", self.dir_input.text().strip())
@@ -230,6 +243,7 @@ class SettingsPage(QWidget):
         self.db.set_setting("speed_limit_kbps", str(self.speed_spin.value()))
         self.db.set_setting("default_format", self.fmt_combo.currentText())
         self.db.set_setting("cookie_browser", self.cookie_combo.currentText())
+        self.db.set_setting("clipboard_monitor", "1" if self.chk_clipboard_monitor.isChecked() else "0")
 
         self.task_manager.apply_settings()
         self.settings_saved.emit()

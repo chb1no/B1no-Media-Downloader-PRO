@@ -11,6 +11,9 @@ from typing import Callable, Optional
 
 from PySide6.QtCore import QThread, Signal
 
+from core.paths import find_ffmpeg as _find_ffmpeg_tool
+from core.paths import find_ffprobe as _find_ffprobe_tool
+
 logger = logging.getLogger("B1noApp")
 
 PREMIERE_H264_ARGS = [
@@ -66,31 +69,13 @@ def _no_window_flags() -> int:
 
 
 def find_ffmpeg_exe() -> Optional[str]:
-    """Locate bundled bin/ffmpeg.exe or system ffmpeg executable."""
-    candidates = [
-        Path(__file__).resolve().parents[1] / "bin" / "ffmpeg.exe",
-        Path(sys.executable).resolve().parent / "bin" / "ffmpeg.exe",
-        Path(os.path.abspath(sys.argv[0])).resolve().parent / "bin" / "ffmpeg.exe",
-        Path.cwd() / "bin" / "ffmpeg.exe",
-    ]
-    for path in candidates:
-        if path.exists():
-            return str(path)
-    return shutil.which("ffmpeg")
+    """Locate bundled bin/ffmpeg(.exe) or system ffmpeg executable."""
+    return _find_ffmpeg_tool()
 
 
 def find_ffprobe_exe() -> Optional[str]:
-    """Locate bundled bin/ffprobe.exe or system ffprobe executable."""
-    candidates = [
-        Path(__file__).resolve().parents[1] / "bin" / "ffprobe.exe",
-        Path(sys.executable).resolve().parent / "bin" / "ffprobe.exe",
-        Path(os.path.abspath(sys.argv[0])).resolve().parent / "bin" / "ffprobe.exe",
-        Path.cwd() / "bin" / "ffprobe.exe",
-    ]
-    for path in candidates:
-        if path.exists():
-            return str(path)
-    return shutil.which("ffprobe")
+    """Locate bundled bin/ffprobe(.exe) or system ffprobe executable."""
+    return _find_ffprobe_tool()
 
 
 def get_nvenc_error() -> str:

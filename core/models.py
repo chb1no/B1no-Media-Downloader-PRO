@@ -45,3 +45,6 @@ class DownloadTask:
     page_title: str = ""
     output_filename: str = ""
     premiere_h264: bool = False
+    time_range: str = ""
+    video_codec: str = "auto"
+    audio_codec: str = "auto"

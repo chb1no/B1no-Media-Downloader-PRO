@@ -8,6 +8,7 @@ from qfluentwidgets import (
     NavigationWidget,
 )
 
+from app.clipboard_monitor import ClipboardMonitor
 from app.task_manager import TaskManager
 from core.updater import APP_VERSION, UpdateCheckerThread
 from database.db_manager import DatabaseManager
@@ -96,7 +97,7 @@ class EditionFooterWidget(NavigationWidget):
         painter.drawText(
             QRect(text_x, card_rect.top() + 5, text_w, 16),
             Qt.AlignLeft | Qt.AlignVCenter,
-            "PRO Edition",
+            "b1no Media",
         )
 
         painter.setPen(QColor(MUTED))
@@ -113,7 +114,7 @@ class MainWindow(FluentWindow):
         apply_fluent_theme()
         super().__init__()
 
-        self.setWindowTitle("B1no Media Downloader")
+        self.setWindowTitle("b1no Media")
         self.setWindowIcon(load_app_icon())
         self._apply_centered_screen_geometry()
 
@@ -124,6 +125,7 @@ class MainWindow(FluentWindow):
         self._init_title_bar()
         self._init_navigation()
         self._init_pages()
+        self._init_clipboard_monitor()
         apply_window_backdrop(self)
         QTimer.singleShot(3000, self._start_auto_update_check)
 
@@ -141,7 +143,7 @@ class MainWindow(FluentWindow):
             self.resize(1280, 820)
 
     def _init_title_bar(self):
-        pro_tag = QLabel("PRO", self.titleBar)
+        pro_tag = QLabel(f"v{APP_VERSION}", self.titleBar)
         pro_tag.setAlignment(Qt.AlignCenter)
         pro_tag.setFixedHeight(20)
         pro_tag.setAttribute(Qt.WA_TransparentForMouseEvents, True)
@@ -263,11 +265,44 @@ class MainWindow(FluentWindow):
             widget=self.edition_footer,
             onClick=lambda: self.switchTo(self.about_page),
             position=NavigationItemPosition.BOTTOM,
-            tooltip=f"B1no Media Downloader PRO Edition • v{APP_VERSION}",
+            tooltip=f"b1no Media • v{APP_VERSION}",
         )
 
         self.stackedWidget.currentChanged.connect(self._on_page_changed)
+        self.settings_page.settings_saved.connect(self._on_settings_saved)
         self.switch_page(0)
+
+    def _init_clipboard_monitor(self):
+        cfg = self.db.get_all_settings()
+        enabled = str(cfg.get("clipboard_monitor", "1")) != "0"
+        self.clipboard_monitor = ClipboardMonitor(
+            enabled=enabled,
+            should_ignore=self._should_ignore_clipboard_url,
+            parent=self,
+        )
+        self.clipboard_monitor.url_detected.connect(self._on_clipboard_url)
+
+    def _should_ignore_clipboard_url(self, url: str) -> bool:
+        if hasattr(self, "download_page"):
+            cur = self.download_page.url_input.text().strip()
+            if cur == url and (not self.download_page.btn_analyze.isEnabled() or bool(self.download_page.analyzed_meta)):
+                return True
+        return False
+
+    def _on_clipboard_url(self, url: str):
+        self.switchTo(self.download_page)
+        if self.isMinimized():
+            self.showNormal()
+        elif not self.isVisible():
+            self.show()
+        self.raise_()
+        self.activateWindow()
+        self.download_page.accept_clipboard_url(url)
+
+    def _on_settings_saved(self):
+        cfg = self.db.get_all_settings()
+        if hasattr(self, "clipboard_monitor"):
+            self.clipboard_monitor.set_enabled(str(cfg.get("clipboard_monitor", "1")) != "0")
 
     def _start_auto_update_check(self):
         if self._auto_updater is not None and self._auto_updater.isRunning():
@@ -280,6 +315,8 @@ class MainWindow(FluentWindow):
         prompt_and_install_update(self, info, on_before_exit=self._cleanup_before_exit)
 
     def _cleanup_before_exit(self):
+        if hasattr(self, "clipboard_monitor"):
+            self.clipboard_monitor.set_enabled(False)
         if hasattr(self, "browser_page") and hasattr(self.browser_page, "bridge"):
             self.browser_page.bridge.stop()
         if hasattr(self, "converter_page"):
@@ -287,6 +324,8 @@ class MainWindow(FluentWindow):
         self.close()
 
     def closeEvent(self, event):
+        if hasattr(self, "clipboard_monitor"):
+            self.clipboard_monitor.set_enabled(False)
         if hasattr(self, "browser_page") and hasattr(self.browser_page, "bridge"):
             self.browser_page.bridge.stop()
         if hasattr(self, "converter_page"):
@@ -296,6 +335,9 @@ class MainWindow(FluentWindow):
         if hasattr(self, "about_page") and getattr(self.about_page, "_checker", None) is not None:
             if self.about_page._checker.isRunning():
                 self.about_page._checker.wait(1500)
+        if hasattr(self, "about_page") and getattr(self.about_page, "_ytdlp_updater", None) is not None:
+            if self.about_page._ytdlp_updater.isRunning():
+                self.about_page._ytdlp_updater.wait(1500)
         super().closeEvent(event)
 
     def _on_page_changed(self, _index: int):
