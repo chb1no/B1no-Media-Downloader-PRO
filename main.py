@@ -76,7 +76,7 @@ apply_ytdlp_override_path()
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QFontDatabase, QFont
-from ui.main_window import MainWindow
+from ui.splash_screen import SpinnerSplashScreen
 from ui.theme import FONT_UI, load_app_icon, resolve_asset_path
 
 if __name__ == "__main__":
@@ -95,6 +95,10 @@ if __name__ == "__main__":
     app = QApplication(sys.argv)
     app.setApplicationName("b1no Media")
     app.setWindowIcon(load_app_icon())
+
+    splash = SpinnerSplashScreen()
+    splash.show()
+    app.processEvents()
 
     # Prevent Python cyclic GC from collecting PySide6 GUI wrappers on background QThreadPool worker threads
     gc.disable()
@@ -115,6 +119,7 @@ if __name__ == "__main__":
     _gc_timer.timeout.connect(_run_main_thread_gc)
     _gc_timer.start()
 
+    splash.set_status("Фонт болон интерфэйс ачаалж байна...")
     fonts_dir = resolve_asset_path(os.path.join("assets", "fonts"))
     for font_file in ["Inter_24pt-Regular.ttf", "Rajdhani-Bold.ttf", "Orbitron-Bold.ttf"]:
         p = fonts_dir / font_file
@@ -122,9 +127,15 @@ if __name__ == "__main__":
             QFontDatabase.addApplicationFont(str(p))
 
     app.setFont(QFont(FONT_UI, 10))
+    splash.set_status("Цонх болон модулиудыг бэлдэж байна...")
+    from ui.main_window import MainWindow
 
+    app.processEvents()
     win = MainWindow()
+    splash.set_status("Бэлэн боллоо...")
     win.show()
+    app.processEvents()
+    splash.finish(win)
 
     try:
         sys.exit(app.exec())

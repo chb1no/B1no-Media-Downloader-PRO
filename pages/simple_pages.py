@@ -225,6 +225,7 @@ class AboutPage(QWidget):
         self._on_before_exit = on_before_exit
         self._checker: Optional[UpdateCheckerThread] = None
         self._ytdlp_updater: Optional[YtDlpUpdaterThread] = None
+        self._pending_update_info: Optional[dict] = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -293,8 +294,44 @@ class AboutPage(QWidget):
         text_col.addLayout(update_row)
         text_col.addLayout(ytdlp_row)
 
+        self.update_banner = CardWidget(hero)
+        self.update_banner.setBorderRadius(10)
+        self.update_banner.setClickEnabled(False)
+        self.update_banner.setFixedWidth(252)
+        self.update_banner.setStyleSheet(
+            "CardWidget{background:rgba(76, 194, 255, 18);border:1px solid rgba(76, 194, 255, 95);}"
+        )
+        ubl = QVBoxLayout(self.update_banner)
+        ubl.setContentsMargins(14, 12, 14, 12)
+        ubl.setSpacing(6)
+
+        ub_top = QHBoxLayout()
+        ub_top.setSpacing(6)
+        self.update_banner_title = StrongBodyLabel("Шинэ хувилбар бэлэн", self.update_banner)
+        self.update_banner_title.setStyleSheet(f"color:{CYAN};font-size:12px;font-weight:700;background:transparent;")
+        self.btn_banner_dismiss = PushButton("✕", self.update_banner)
+        self.btn_banner_dismiss.setFixedSize(24, 24)
+        self.btn_banner_dismiss.setCursor(Qt.PointingHandCursor)
+        self.btn_banner_dismiss.clicked.connect(lambda: self.update_banner.setVisible(False))
+        ub_top.addWidget(self.update_banner_title, 1)
+        ub_top.addWidget(self.btn_banner_dismiss)
+        ubl.addLayout(ub_top)
+
+        self.update_banner_sub = CaptionLabel("", self.update_banner)
+        self.update_banner_sub.setWordWrap(True)
+        self.update_banner_sub.setStyleSheet(f"color:{TEXT};font-size:11px;background:transparent;")
+        ubl.addWidget(self.update_banner_sub)
+
+        self.btn_banner_download = PrimaryPushButton(FIF.DOWNLOAD, "Шинэ хувилбар татах", self.update_banner)
+        self.btn_banner_download.setFixedHeight(30)
+        self.btn_banner_download.setCursor(Qt.PointingHandCursor)
+        self.btn_banner_download.clicked.connect(self._on_banner_download_clicked)
+        ubl.addWidget(self.btn_banner_download)
+        self.update_banner.setVisible(False)
+
         hl.addWidget(logo, 0, Qt.AlignTop)
         hl.addLayout(text_col, 1)
+        hl.addWidget(self.update_banner, 0, Qt.AlignVCenter)
         root.addWidget(hero)
 
         specs = NeonCard(12, False)
@@ -355,12 +392,39 @@ class AboutPage(QWidget):
     def _on_check_finished(self):
         self.btn_check_update.setEnabled(True)
 
-    def _on_manual_update_available(self, info: dict):
-        latest = info.get("latest_version", "")
-        self.update_status_lbl.setText(f"Шинэ хувилбар олдлоо: v{latest}")
+    def show_update_banner(self, info: dict):
+        if not isinstance(info, dict):
+            return
+        self._pending_update_info = dict(info)
+        latest = str(info.get("latest_version") or "").strip()
+        rel_date = str(info.get("release_date") or "").strip()
+        notes = str(info.get("release_notes") or "").strip()
+        ver_tag = f"v{latest}" if latest else ""
+
+        self.update_status_lbl.setText(f"Шинэ хувилбар бэлэн: {ver_tag}")
         self.update_status_lbl.setStyleSheet(f"color:{CYAN};font-size:12px;font-weight:600;background:transparent;")
+
+        self.update_banner_title.setText(f"Шинэ хувилбар бэлэн: {ver_tag}")
+        sub_parts = []
+        if rel_date:
+            sub_parts.append(f"Огноо: {rel_date}")
+        if notes:
+            short_notes = notes if len(notes) <= 84 else notes[:81] + "..."
+            sub_parts.append(short_notes)
+        self.update_banner_sub.setText("\n".join(sub_parts) or "Татах товчийг дарж шинэчилнэ үү.")
+        self.update_banner.setVisible(True)
+
+    def _on_banner_download_clicked(self):
+        if not self._pending_update_info:
+            return
         host = self.window() if self.window() is not None else self
-        prompt_and_install_update(host, info, on_before_exit=self._on_before_exit)
+        prompt_and_install_update(host, self._pending_update_info, on_before_exit=self._on_before_exit)
+
+    def _on_manual_update_available(self, info: dict):
+        self.show_update_banner(info)
+        host = self.window()
+        if host is not None and hasattr(host, "_show_soft_update_banner"):
+            host._show_soft_update_banner(info)
 
     def _on_manual_up_to_date(self, current_ver: str):
         self.update_status_lbl.setText(f"Хамгийн сүүлийн хувилбар байна (v{current_ver}).")

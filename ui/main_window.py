@@ -2,7 +2,7 @@ import weakref
 import shiboken6
 from PySide6.QtCore import Qt, QRect, QTimer
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QPushButton
 from qfluentwidgets import (
     FluentIcon as FIF,
     FluentWindow,
@@ -149,6 +149,7 @@ class MainWindow(FluentWindow):
             self.resize(1240, 860)
 
     def _init_title_bar(self):
+        self._pending_update_info = None
         pro_tag = QLabel(f"v{APP_VERSION}", self.titleBar)
         pro_tag.setAlignment(Qt.AlignCenter)
         pro_tag.setFixedHeight(20)
@@ -166,6 +167,53 @@ class MainWindow(FluentWindow):
         # Insert directly after FluentTitleBar's titleLabel and before the trailing stretch
         self.titleBar.hBoxLayout.insertSpacing(2, 6)
         self.titleBar.hBoxLayout.insertWidget(3, pro_tag, 0, Qt.AlignLeft | Qt.AlignVCenter)
+
+        # Soft update notification banner on the right side of the title bar (never forces download)
+        self._update_banner = QFrame(self.titleBar)
+        self._update_banner.setObjectName("softUpdateBanner")
+        self._update_banner.setFixedHeight(26)
+        self._update_banner.setStyleSheet(
+            "#softUpdateBanner{"
+            "background: rgba(76, 194, 255, 22);"
+            "border: 1px solid rgba(76, 194, 255, 95);"
+            "border-radius: 7px;"
+            "}"
+        )
+        ubl = QHBoxLayout(self._update_banner)
+        ubl.setContentsMargins(10, 2, 6, 2)
+        ubl.setSpacing(8)
+
+        self._update_banner_lbl = QLabel("", self._update_banner)
+        self._update_banner_lbl.setStyleSheet(
+            f"color:{FLUENT_ACCENT_LIGHT};font-family:'{FONT_UI}';font-size:11px;font-weight:600;background:transparent;"
+        )
+        self._btn_banner_download = QPushButton("Татах", self._update_banner)
+        self._btn_banner_download.setCursor(Qt.PointingHandCursor)
+        self._btn_banner_download.setFixedHeight(20)
+        self._btn_banner_download.setStyleSheet(
+            f"QPushButton{{background:#0078D4;color:#FFFFFF;border:none;border-radius:5px;"
+            f"padding:0 10px;font-family:'{FONT_UI}';font-size:11px;font-weight:600;}}"
+            f"QPushButton:hover{{background:#1988DF;}}"
+        )
+        self._btn_banner_download.clicked.connect(self._on_banner_download_clicked)
+
+        self._btn_banner_close = QPushButton("✕", self._update_banner)
+        self._btn_banner_close.setCursor(Qt.PointingHandCursor)
+        self._btn_banner_close.setFixedSize(18, 18)
+        self._btn_banner_close.setStyleSheet(
+            f"QPushButton{{background:transparent;color:{MUTED};border:none;font-size:11px;font-weight:700;}}"
+            f"QPushButton:hover{{color:{TEXT};}}"
+        )
+        self._btn_banner_close.clicked.connect(lambda: self._update_banner.setVisible(False))
+
+        ubl.addWidget(self._update_banner_lbl)
+        ubl.addWidget(self._btn_banner_download)
+        ubl.addWidget(self._btn_banner_close)
+        self._update_banner.setVisible(False)
+
+        insert_idx = max(0, self.titleBar.hBoxLayout.count() - 1)
+        self.titleBar.hBoxLayout.insertWidget(insert_idx, self._update_banner, 0, Qt.AlignRight | Qt.AlignVCenter)
+        self.titleBar.hBoxLayout.insertSpacing(insert_idx + 1, 8)
 
     def _init_navigation(self):
         self.navigationInterface.setExpandWidth(232)
@@ -326,10 +374,26 @@ class MainWindow(FluentWindow):
         self._auto_updater.update_available.connect(self._on_auto_update_available)
         self._auto_updater.start()
 
+    def _show_soft_update_banner(self, info: dict):
+        if not getattr(self, "_alive", False) or not shiboken6.isValid(self) or not isinstance(info, dict):
+            return
+        self._pending_update_info = dict(info)
+        latest = str(info.get("latest_version") or "").strip()
+        ver_tag = f"v{latest}" if latest else ""
+        self._update_banner_lbl.setText(f"Шинэ хувилбар бэлэн: {ver_tag}")
+        self._update_banner.setVisible(True)
+        if hasattr(self, "about_page") and shiboken6.isValid(self.about_page):
+            self.about_page.show_update_banner(info)
+
+    def _on_banner_download_clicked(self):
+        if not self._pending_update_info:
+            return
+        prompt_and_install_update(self, self._pending_update_info, on_before_exit=self._cleanup_before_exit)
+
     def _on_auto_update_available(self, info: dict):
         if not getattr(self, "_alive", False) or not shiboken6.isValid(self):
             return
-        prompt_and_install_update(self, info, on_before_exit=self._cleanup_before_exit)
+        self._show_soft_update_banner(info)
 
     def _cleanup_before_exit(self):
         self._alive = False

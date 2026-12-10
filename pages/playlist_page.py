@@ -71,6 +71,7 @@ class PlaylistPage(QWidget):
         self.save_dir = self.task_manager.db.get_setting("save_dir", str(Path.home() / "Downloads"))
         self._alive = True
         self._syncing_combos = False
+        self._suppress_selection_signal = False
         self._sample_streams: list[dict] = []
         self.rows: list[_PlaylistRow] = []
         self._row_by_key: dict[str, _PlaylistRow] = {}
@@ -197,6 +198,16 @@ class PlaylistPage(QWidget):
         self.status_lbl = CaptionLabel("Бэлэн")
         self.status_lbl.setWordWrap(True)
         self.status_lbl.setStyleSheet(f"color:{CYAN};font-size:12px;font-weight:600;background:transparent;")
+
+        self.selected_badge = CaptionLabel("")
+        self.selected_badge.setAlignment(Qt.AlignCenter)
+        self.selected_badge.setStyleSheet(
+            f"background: rgba(76, 194, 255, 22);color:{CYAN};"
+            f"border: 1px solid rgba(76, 194, 255, 85);border-radius: 6px;"
+            f"padding: 3px 10px;font-size: 11px;font-weight: 700;"
+        )
+        self.selected_badge.setVisible(False)
+
         self.batch_bar = ProgressBar()
         self.batch_bar.setRange(0, 100)
         self.batch_bar.setValue(0)
@@ -204,6 +215,7 @@ class PlaylistPage(QWidget):
         self.batch_bar.setVisible(False)
 
         row3.addWidget(self.status_lbl, 1)
+        row3.addWidget(self.selected_badge)
         row3.addWidget(self.batch_bar)
         tl.addLayout(row3)
         root.addWidget(top)
@@ -220,9 +232,10 @@ class PlaylistPage(QWidget):
         self.scroll_area.setWidget(self.list_container)
         root.addWidget(self.scroll_area, 1)
 
-        self.btn_download = PrimaryPushButton(FIF.DOWNLOAD, "DOWNLOAD SELECTED VIDEOS")
+        self.btn_download = PrimaryPushButton(FIF.DOWNLOAD, "DOWNLOAD SELECTED VIDEOS (0)")
         self.btn_download.setFixedHeight(44)
         self.btn_download.setCursor(Qt.PointingHandCursor)
+        self.btn_download.setEnabled(False)
         root.addWidget(self.btn_download)
 
         self.btn_paste.clicked.connect(self._on_paste)
@@ -450,6 +463,7 @@ class PlaylistPage(QWidget):
         self.batch_bar.setVisible(False)
         self.btn_stop.setVisible(False)
         self._refresh_stream_preview_combo()
+        self._update_selected_counter()
 
         while self.list_layout.count() > 1:
             item = self.list_layout.takeAt(0)
@@ -518,6 +532,7 @@ class PlaylistPage(QWidget):
         self_ref = weakref.ref(self)
         target_url = str(v.get("url") or "")
         btn_probe.clicked.connect(lambda _=False, sr=self_ref, rk=row_key, u=target_url: PlaylistPage._trigger_row_probe(sr, rk, u))
+        cb.stateChanged.connect(lambda _s=0, sr=self_ref: PlaylistPage._on_row_checkbox_changed(sr))
 
         spec_txt, spec_tip = self._format_row_spec_text(row)
         spec_lbl.setText(spec_txt)
@@ -620,6 +635,7 @@ class PlaylistPage(QWidget):
                 )
 
             self._render_queue = list(videos)
+            self._update_selected_counter()
             self._render_next_chunk()
 
             if videos and videos[0].get("url"):
@@ -678,18 +694,58 @@ class PlaylistPage(QWidget):
         except RuntimeError:
             pass
 
+    @staticmethod
+    def _on_row_checkbox_changed(self_ref: weakref.ref):
+        page = self_ref()
+        if page is None or not getattr(page, "_alive", False) or not shiboken6.isValid(page):
+            return
+        if getattr(page, "_suppress_selection_signal", False):
+            return
+        page._update_selected_counter()
+
+    def _update_selected_counter(self):
+        if not getattr(self, "_alive", False) or not shiboken6.isValid(self):
+            return
+        try:
+            total_count = len(self.rows) + len(self._render_queue)
+            selected_count = sum(
+                1 for r in self.rows if shiboken6.isValid(r.checkbox) and r.checkbox.isChecked()
+            ) + sum(1 for v in self._render_queue if bool(v.get("_checked", True)))
+
+            if total_count > 0:
+                self.selected_badge.setText(f"Сонгогдсон: {selected_count} / {total_count}")
+                self.selected_badge.setVisible(True)
+            else:
+                self.selected_badge.setVisible(False)
+
+            self.btn_download.setText(f"DOWNLOAD SELECTED VIDEOS ({selected_count})")
+            self.btn_download.setEnabled(selected_count > 0)
+        except RuntimeError:
+            pass
+
     def _toggle_all(self, state: bool):
-        for row in self.rows:
-            row.checkbox.setChecked(state)
-        for v in self._render_queue:
-            v["_checked"] = state
+        self._suppress_selection_signal = True
+        try:
+            for row in self.rows:
+                if shiboken6.isValid(row.checkbox):
+                    row.checkbox.setChecked(state)
+            for v in self._render_queue:
+                v["_checked"] = state
+        finally:
+            self._suppress_selection_signal = False
+        self._update_selected_counter()
 
     def _on_download_selected(self):
-        while self._render_queue:
-            v = self._render_queue.pop(0)
-            row = self._create_playlist_row(v)
-            if "_checked" in v:
-                row.checkbox.setChecked(bool(v["_checked"]))
+        self._suppress_selection_signal = True
+        try:
+            while self._render_queue:
+                v = self._render_queue.pop(0)
+                row = self._create_playlist_row(v)
+                if "_checked" in v:
+                    row.checkbox.setChecked(bool(v["_checked"]))
+        finally:
+            self._suppress_selection_signal = False
+        self._update_selected_counter()
 
         selected_rows = [row for row in self.rows if row.checkbox.isChecked()]
         if not selected_rows:
