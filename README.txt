@@ -1,4 +1,4 @@
-b1no Media v1.4.1
+b1no Media v1.4.2
 
 b1no Media is a fast, standalone Windows desktop media downloader and studio tool built with Python (PySide6), yt-dlp, FFmpeg, and Deno. It pairs seamlessly with the b1no Media Companion browser extension to capture direct video streams, HLS (.m3u8), and MPEG-DASH (.mpd) playlists effortlessly.
 
@@ -12,7 +12,7 @@ Key Features:
 - Built-in Updater: Checks for new releases and updates yt-dlp directly from inside the app.
 
 Installation:
-1. Run b1no_Media_v1.4.1_Setup.exe.
+1. Run b1no_Media_v1.4.2_Setup.exe.
 2. Follow the setup wizard and launch b1no Media from your Desktop or Start Menu.
 
 Browser Extension Setup:

@@ -1,6 +1,6 @@
 #define MyAppName "b1no Media"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.4.1"
+  #define MyAppVersion "1.4.2"
 #endif
 #define MyAppPublisher "b1no"
 #define MyAppExeName "b1no_Media.exe"

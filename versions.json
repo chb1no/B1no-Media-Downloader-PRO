@@ -1,6 +1,6 @@
 {
-  "latest_version": "1.4.1",
+  "latest_version": "1.4.2",
   "release_date": "2026-12-10",
-  "download_url": "https://github.com/chb1no/B1no-Media-Downloader-PRO/releases/download/v1.4.1/b1no_Media_v1.4.1_Setup.exe",
-  "release_notes": "b1no Media v1.4.1: SpinnerSplashScreen startup splash, soft non-intrusive Update Banner, real-time playlist selection counter, detailed playlist count & filter diagnostics, TaskManager active_tasks fix, and certifi/Windows CA Store updater SSL fix."
+  "download_url": "https://github.com/chb1no/B1no-Media-Downloader-PRO/releases/download/v1.4.2/b1no_Media_v1.4.2_Setup.exe",
+  "release_notes": "b1no Media v1.4.2: Eliminated page-switch tearing and list overlap during active downloads, suppressed redundant hidden-page and unchanged-row redraws, fixed RangeSlider PreviewPopup memory leak, plus SpinnerSplashScreen, soft Update Banner, live playlist selection counter, and certifi/Windows CA updater SSL support."
 }

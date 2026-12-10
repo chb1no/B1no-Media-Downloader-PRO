@@ -19,8 +19,15 @@
 ## Installation
 
 1. Go to the **Releases** page.
-2. Download `b1no_Media_v1.4.1_Setup.exe`.
+2. Download `b1no_Media_v1.4.2_Setup.exe`.
 3. Run the installer and launch **b1no Media** from your Desktop or Start Menu.
+
+## Recent Release Notes (v1.4.2)
+
+* Fixed window tearing and list overlap when switching sidebar pages during active downloads.
+* Suppressed redundant updates on hidden pages and unchanged task rows (`isVisible()` guard, state caching, debounced recent-files refresh).
+* Fixed `RangeSlider.PreviewPopup` memory leak and data-backed playlist selection/focus stability.
+* Added `SpinnerSplashScreen`, non-intrusive Update Banner, live playlist selection counter, and `certifi`/Windows CA Store updater SSL support (see `CHANGELOG.md`).
 
 ## Browser Extension Setup
 
