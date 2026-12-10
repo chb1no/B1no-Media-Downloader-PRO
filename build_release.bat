@@ -17,9 +17,15 @@ for /f "delims=" %%I in ('python -c "import sys; print(sys.base_prefix)"') do se
 for /f "delims=" %%P in ('python -c "import yt_dlp, os; print(os.path.dirname(yt_dlp.__file__))"') do set "YTDLP_DIR=%%P"
 set "YTDLP_EJS_DIR="
 for /f "delims=" %%E in ('python -c "import importlib.util; s=importlib.util.find_spec('yt_dlp_ejs'); print(list(s.submodule_search_locations)[0] if s and s.submodule_search_locations else '')"') do set "YTDLP_EJS_DIR=%%E"
+set "CERTIFI_DIR="
+for /f "delims=" %%C in ('python -c "import certifi, os; print(os.path.dirname(certifi.__file__))"') do set "CERTIFI_DIR=%%C"
 
 if not defined PY_BASE exit /b 1
 if not defined YTDLP_DIR exit /b 1
+if not defined CERTIFI_DIR (
+    echo [ERROR] Could not locate certifi package! Run: pip install certifi
+    exit /b 1
+)
 
 echo [1/4] Cleaning previous dist\main.dist and dist\main.build...
 if exist "dist\main.dist" rmdir /s /q "dist\main.dist"
@@ -46,6 +52,8 @@ python -m nuitka ^
     --include-package=xml ^
     --include-package=sqlite3 ^
     --include-package=html ^
+    --include-package=certifi ^
+    --include-package-data=certifi ^
     --nofollow-import-to=yt_dlp ^
     --nofollow-import-to=yt_dlp_ejs ^
     --no-deployment-flag=excluded-module-usage ^
@@ -69,6 +77,15 @@ if defined YTDLP_EJS_DIR (
         robocopy "%YTDLP_EJS_DIR%" "dist\main.dist\yt_dlp_ejs" /E /XD __pycache__ /NFL /NDL /NJH /NJS /NC /NS
         if errorlevel 8 exit /b 1
     )
+)
+
+if not exist "dist\main.dist\certifi\cacert.pem" (
+    robocopy "%CERTIFI_DIR%" "dist\main.dist\certifi" /E /XD __pycache__ /NFL /NDL /NJH /NJS /NC /NS
+    if errorlevel 8 exit /b 1
+)
+if not exist "dist\main.dist\certifi\cacert.pem" (
+    echo [ERROR] Missing dist\main.dist\certifi\cacert.pem after build!
+    exit /b 1
 )
 
 if exist "dist\main.dist\logs" rmdir /s /q "dist\main.dist\logs"

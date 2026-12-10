@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import time
@@ -56,6 +57,116 @@ def is_newer_version(latest: str, current: str = APP_VERSION) -> bool:
 def _with_cache_bust(url: str) -> str:
     sep = "&" if "?" in url else "?"
     return f"{url}{sep}t={int(time.time() * 1000)}"
+
+
+def _resolve_ca_bundle_candidates() -> list[Path]:
+    """Return existing CA bundle paths prioritizing certifi, env vars, and compiled dir."""
+    candidates: list[Path] = []
+    seen: set[str] = set()
+
+    def _add(raw_path: Optional[str | Path]):
+        if not raw_path:
+            return
+        try:
+            p = Path(raw_path)
+            key = str(p).lower()
+            if key not in seen and p.is_file():
+                seen.add(key)
+                candidates.append(p)
+        except Exception:
+            pass
+
+    try:
+        import certifi
+        _add(certifi.where())
+    except Exception:
+        pass
+
+    for env_key in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"):
+        _add(os.environ.get(env_key))
+
+    try:
+        exe_dir = Path(sys.executable).resolve().parent
+        _add(exe_dir / "certifi" / "cacert.pem")
+    except Exception:
+        pass
+
+    try:
+        _add(get_project_root() / "certifi" / "cacert.pem")
+    except Exception:
+        pass
+
+    return candidates
+
+
+def _load_windows_store_certs(ctx: ssl.SSLContext) -> int:
+    """Load trusted x509 certificates from Windows ROOT/CA stores into ctx as PEM."""
+    if sys.platform != "win32" or not hasattr(ssl, "enum_certificates"):
+        return 0
+
+    server_auth_oid = "1.3.6.1.5.5.7.3.1"
+    pems: list[str] = []
+    seen_der: set[bytes] = set()
+
+    for store_name in ("ROOT", "CA"):
+        try:
+            entries = ssl.enum_certificates(store_name)
+        except Exception:
+            continue
+        for cert_bytes, encoding, trust in entries:
+            if encoding != "x509_asn" or not cert_bytes or cert_bytes in seen_der:
+                continue
+            if store_name == "ROOT":
+                if trust is not True and (not isinstance(trust, (set, frozenset, tuple, list)) or server_auth_oid not in trust):
+                    continue
+            elif trust is False:
+                continue
+            try:
+                pems.append(ssl.DER_cert_to_PEM_cert(cert_bytes))
+                seen_der.add(cert_bytes)
+            except Exception:
+                continue
+
+    if not pems:
+        return 0
+
+    try:
+        ctx.load_verify_locations(cadata="\n".join(pems))
+        return len(pems)
+    except Exception:
+        loaded = 0
+        for pem in pems:
+            try:
+                ctx.load_verify_locations(cadata=pem)
+                loaded += 1
+            except Exception:
+                continue
+        return loaded
+
+
+def build_ssl_context() -> ssl.SSLContext:
+    """Create a hardened SSLContext using certifi first, plus env CA bundles and Windows CA stores."""
+    ca_candidates = _resolve_ca_bundle_candidates()
+    primary_ca = ca_candidates[0] if ca_candidates else None
+
+    if primary_ca is not None:
+        ctx = ssl.create_default_context(cafile=str(primary_ca))
+        for extra_ca in ca_candidates[1:]:
+            try:
+                ctx.load_verify_locations(cafile=str(extra_ca))
+            except Exception:
+                pass
+    else:
+        ctx = ssl.create_default_context()
+
+    win_count = _load_windows_store_certs(ctx)
+    logger.debug(
+        "Updater SSL context built: primary_ca=%s extra_ca=%d win_certs=%d",
+        str(primary_ca) if primary_ca else None,
+        max(0, len(ca_candidates) - 1),
+        win_count,
+    )
+    return ctx
 
 
 def launch_installer_and_quit(
@@ -115,7 +226,7 @@ class UpdateCheckerThread(QThread):
                     "Pragma": "no-cache",
                 },
             )
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with urllib.request.urlopen(req, timeout=self.timeout, context=build_ssl_context()) as resp:
                 raw = resp.read().decode("utf-8")
 
             data = json.loads(raw)
@@ -196,7 +307,7 @@ class UpdateDownloaderThread(QThread):
                 self.download_url,
                 headers={"User-Agent": f"B1no-Media-Downloader-PRO/{APP_VERSION}"},
             )
-            with urllib.request.urlopen(req, timeout=20) as resp:
+            with urllib.request.urlopen(req, timeout=20, context=build_ssl_context()) as resp:
                 total_header = resp.headers.get("Content-Length")
                 total_bytes = int(total_header) if total_header and total_header.isdigit() else 0
                 downloaded = 0
@@ -324,7 +435,7 @@ class YtDlpUpdaterThread(QThread):
                 "Accept": "application/vnd.github+json",
             },
         )
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urllib.request.urlopen(req, timeout=10, context=build_ssl_context()) as resp:
             data = json.loads(resp.read().decode("utf-8"))
 
         tag = str(data.get("tag_name") or "").strip().lstrip("vV")
@@ -371,7 +482,7 @@ class YtDlpUpdaterThread(QThread):
                     asset_url,
                     headers={"User-Agent": f"b1no-Media/{APP_VERSION}"},
                 )
-                with urllib.request.urlopen(req, timeout=30) as resp, open(temp_archive, "wb") as fp:
+                with urllib.request.urlopen(req, timeout=30, context=build_ssl_context()) as resp, open(temp_archive, "wb") as fp:
                     shutil.copyfileobj(resp, fp)
 
                 self.progress_message.emit("Шинэ хөдөлгүүрийг задалж суулгаж байна...")

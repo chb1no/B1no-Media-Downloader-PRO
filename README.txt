@@ -1,27 +1,22 @@
-# B1no Media Downloader PRO v1.2.0
+b1no Media v1.4.0
 
-Windows десктоп болон хөтөч өргөтгөл (Chrome / Edge Companion) хосолсон өндөр хурдны видео татагч, хөрвүүлэгч ба тайрагч.
+b1no Media is a fast, standalone Windows desktop media downloader and studio tool built with Python (PySide6), yt-dlp, FFmpeg, and Deno. It pairs seamlessly with the b1no Media Companion browser extension to capture direct video streams, HLS (.m3u8), and MPEG-DASH (.mpd) playlists effortlessly.
 
-## v1.2.0 Шинэчлэлт ба Боломжууд
-* **Media Studio — Хөрвүүлэгч & Цагаар тайрагч:** Локал видео (`.mp4, .mkv, .webm, .mov, .ts, .avi`) файлыг цагаар хайчлах (`Lossless Stream Copy`), чанар алдахгүй MP4 руу савлах (`Remux`), цэвэр MP3 (`320kbps`) дуу салгах, нягтрал өөрчлөх (`1080p`, `720p`, `480p`, `360p`, `Custom`), хадгалах хавтас сонгох болон дискний сул зай шалгах.
-* **Стандарт H.264 (MP4) горим:** Бүх монтаж програм болон тоглуулагчид нийцтэй H.264 + AAC MP4 гаргах ба татсан видео нь `AV1 / VP9 / HEVC` кодектой байвал эх нягтралыг нь хадгалан автоматаар H.264 MP4 болгон хөрвүүлнэ.
-* **Динамик нягтрал сонгогч:** Линк шинжлэх (`ANALYZE`) үед тухайн видеонд бодитоор байгаа `2160p (4K)`, `1440p (2K)`, `1080p`, `720p`, `480p`, `360p` чанаруудыг автоматаар ялгаж идэвхжүүлнэ.
-* **NVIDIA NVENC GPU хурдасгуур + CPU Fallback:** Дэмжигдсэн NVIDIA GPU дээр `h264_nvenc`-ээр хурдан хөрвүүлэх ба дэмжихгүй эсвэл алдаа гарсан тохиолдолд автоматаар CPU (`libx264`) горим руу шилжин тасалдалгүй гүйцэтгэнэ.
-* **Auto-Updater систем:** `versions.json`-оор шинэ хувилбар шалгаж суулгагчийг шууд татаж шинэчилнэ.
+Key Features:
+- Universal Video & Audio Downloading: Download videos across available resolutions (4K, 2K, 1080p, 720p, 480p, 360p) or extract high-bitrate audio (MP3 / AAC / Opus).
+- Playlist Downloader & Smart Codec Fallback: Extract playlists with clear filtering and duplicate/unavailable item summaries, prefer ready H.264 (avc1) streams without forced re-encoding, fall back cleanly to VP9/AV1 when needed, and display codec badges and per-item stream specs (fps, bitrate).
+- Dynamic Quality & Codec Selector: Automatically analyzes links and displays available resolutions, codecs, and stream details.
+- Media Studio (Converter & Trimmer): Lossless trimming (-c copy), resolution scaling (1080p, 720p, 480p, 360p), fast remuxing (MKV/WEBM/TS -> MP4), audio extraction, and real-time disk space monitoring.
+- Smart Hardware Acceleration: Detects available GPU encoders (NVENC, AMF, QuickSync) with automatic fallback to libx264 CPU encoding.
+- b1no Media Companion Extension: Captures .m3u8 / .mpd / media streams directly from Chrome or Edge and sends them to the desktop app with one click.
+- Built-in Updater: Checks for new releases and updates yt-dlp directly from inside the app.
 
-## Өмнөх боломжууд (v1.1.x)
-* **B1no Media Companion (Chrome / Edge Extension):** Вэб хуудас дээр тоглож буй HLS (`.m3u8`, `master.txt`) болон MPEG-DASH (`.mpd`) урсгалуудыг автоматаар илрүүлж давхардлыг нэгтгэн `127.0.0.1:17890` гүүрээр десктоп апп руу шууд илгээнэ (хуудасны гарчгийг автоматаар цэвэр файлын нэр болгоно).
-* **Ухаалаг урсгал ялгалт (Smart Stream Filtering):** Жинхэнэ бүтэн киноны урсгалыг `HLS MASTER` / `DASH` шошготойгоор тэргүүнд ялгаж, сурталчилгаа (`PROMO / AD`), `init-*.mp4` сегментүүд болон `DRM` урсгалыг шүүнэ.
-* **Header Forwarding:** Хөтчийн `Referer`, `Origin`, `User-Agent`, `Cookie` толгойг дамжуулснаар хамгаалалттай серверүүдээс тасалдалгүй татна.
-* **Standalone Packaging & Non-Admin Support:** Nuitka болон Inno Setup ашиглан админ эрх нэхэхгүйгээр шууд ажиллах суулгагч (`B1no_Media_Downloader_PRO_v1.2.0_Setup.exe`).
+Installation:
+1. Run b1no_Media_v1.4.0_Setup.exe.
+2. Follow the setup wizard and launch b1no Media from your Desktop or Start Menu.
 
-## Суулгах ба Ашиглах Заавар
-1. **Десктоп апп суулгах:** GitHub Releases хэсгээс `B1no_Media_Downloader_PRO_v1.2.0_Setup.exe` файлыг татаж суулгана.
-2. **Хөтөч өргөтгөл холбох:**
-   * Chrome эсвэл Edge хөтөч дээр `chrome://extensions` (эсвэл `edge://extensions`) хуудсыг нээгээд **Developer mode**-ийг асаана.
-   * **Load unpacked** товчийг дарж програмын суулгагдсан хавтас доторх `browser_extension` хавтсыг сонгоно.
-3. **Татах ба Хөрвүүлэх:** Вэб дээр видео тоглуулахад өргөтгөл дээр илэрсэн урсгалыг `Send` / `Download` товчоор татах, эсвэл `Татах` / `Хөрвүүлэгч` хуудсаар шууд татаж монтаж хийхэд бэлэн болгоно.
-
-## Хөгжүүлэгчийн Санамж (Build from Source)
-* Эх кодыг clone хийсний дараа `bin/` хавтас дотор `ffmpeg.exe` болон `deno.exe` файлуудыг байрлуулна (GitHub-ийн 100MB хязгаараас шалтгаалан репод ороогүй).
-* Угсралтыг `build_release.bat` файлаар гүйцэтгэнэ.
+Browser Extension Setup:
+1. Open Chrome or Microsoft Edge and go to chrome://extensions (or edge://extensions).
+2. Enable Developer mode in the top-right corner.
+3. Click Load unpacked and select the browser_extension folder inside your installation directory.
+4. Keep b1no Media running in the background while browsing to capture streams automatically.
