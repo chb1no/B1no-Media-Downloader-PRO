@@ -25,7 +25,7 @@ from core.paths import (
     is_compiled_app,
 )
 
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.4.1"
 VERSIONS_URL = "https://raw.githubusercontent.com/chb1no/B1no-Media-Downloader-PRO/main/versions.json"
 YTDLP_RELEASES_API = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest"
 

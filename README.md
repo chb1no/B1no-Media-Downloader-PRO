@@ -19,7 +19,7 @@
 ## Installation
 
 1. Go to the **Releases** page.
-2. Download `b1no_Media_v1.4.0_Setup.exe`.
+2. Download `b1no_Media_v1.4.1_Setup.exe`.
 3. Run the installer and launch **b1no Media** from your Desktop or Start Menu.
 
 ## Browser Extension Setup

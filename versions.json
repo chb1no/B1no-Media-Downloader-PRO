@@ -1,6 +1,6 @@
 {
-  "latest_version": "1.4.0",
-  "release_date": "2026-12-09",
-  "download_url": "https://github.com/chb1no/B1no-Media-Downloader-PRO/releases/download/v1.4.0/b1no_Media_v1.4.0_Setup.exe",
-  "release_notes": "b1no Media v1.4.0: Clipboard Monitor, RangeSlider Trim Preview & Converter Trimmer, Ghost-style stream selector, sequential playlist queue with live row status & _b1no_tmp disk safety, instant cached sidebar tabs, and main-thread GC stability."
+  "latest_version": "1.4.1",
+  "release_date": "2026-12-10",
+  "download_url": "https://github.com/chb1no/B1no-Media-Downloader-PRO/releases/download/v1.4.1/b1no_Media_v1.4.1_Setup.exe",
+  "release_notes": "b1no Media v1.4.1: SpinnerSplashScreen startup splash, soft non-intrusive Update Banner, real-time playlist selection counter, detailed playlist count & filter diagnostics, TaskManager active_tasks fix, and certifi/Windows CA Store updater SSL fix."
 }
