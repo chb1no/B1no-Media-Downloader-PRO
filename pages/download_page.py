@@ -1,6 +1,7 @@
 import logging
 import urllib.request
 from pathlib import Path
+import shiboken6
 from PySide6.QtCore import Qt, QRunnable, QThreadPool, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPixmap
 from PySide6.QtWidgets import (
@@ -14,6 +15,8 @@ from qfluentwidgets import (
     ComboBox,
     FluentIcon as FIF,
     IconWidget,
+    InfoBar,
+    InfoBarPosition,
     LineEdit,
     PrimaryPushButton,
     ProgressBar,
@@ -30,7 +33,7 @@ from widgets.range_slider import RangeSlider
 from core.engines.ytdlp_engine import normalize_input_url
 from core.ffmpeg_tools import format_timecode, parse_timecode
 from core.models import DownloadTask, DownloadStatus
-from core.paths import reveal_in_folder
+from core.paths import check_low_disk_space, reveal_in_folder
 from app.task_manager import TaskManager
 from database.db_manager import DatabaseManager
 
@@ -553,8 +556,20 @@ class DownloadPage(QWidget):
 
         self.task_manager.analyze_finished.connect(self._on_analyze_done)
         self.task_manager.task_updated.connect(self._on_task_updated)
-        self.task_manager.tasks_changed.connect(self._refresh_recent)
+        self.task_manager.tasks_changed.connect(self._on_tasks_changed_recent)
+        self.task_manager.tasks_cleared.connect(self._on_tasks_changed_recent)
         self._storyboard_sheet_ready.connect(self._on_storyboard_sheet_ready)
+        self._recent_dirty = False
+        self._alive = True
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if getattr(self, "_alive", False) and getattr(self, "_recent_dirty", False):
+            self.refresh()
+
+    def closeEvent(self, event):
+        self._alive = False
+        super().closeEvent(event)
 
     def _on_cookie_changed(self, text: str):
         mapping = {"Chrome": "chrome", "Edge": "edge", "Firefox": "firefox"}
@@ -757,13 +772,19 @@ class DownloadPage(QWidget):
         QThreadPool.globalInstance().start(worker)
 
     def _on_storyboard_sheet_ready(self, gen_id: int, sheet_idx: int, raw: bytes):
+        if not getattr(self, "_alive", False) or not shiboken6.isValid(self):
+            return
         self._storyboard_inflight.discard((gen_id, sheet_idx))
         if gen_id != self._storyboard_gen or not raw:
             return
-        pm = QPixmap()
-        if pm.loadFromData(raw) and not pm.isNull():
-            self._storyboard_sheets[sheet_idx] = pm
-            self.range_slider.refreshPreview()
+        try:
+            pm = QPixmap()
+            if pm.loadFromData(raw) and not pm.isNull():
+                self._storyboard_sheets[sheet_idx] = pm
+                if shiboken6.isValid(self.range_slider):
+                    self.range_slider.refreshPreview()
+        except RuntimeError:
+            pass
 
     def _provide_range_preview(self, sec: int) -> QPixmap | None:
         sb = self._storyboard_meta
@@ -928,6 +949,8 @@ class DownloadPage(QWidget):
         self.task_manager.analyze_url(url)
 
     def _on_analyze_done(self, res: dict):
+        if not getattr(self, "_alive", False) or not shiboken6.isValid(self):
+            return
         self.btn_analyze.setEnabled(True)
         self.btn_analyze.setText("ANALYZE")
         if res.get("ok"):
@@ -988,6 +1011,21 @@ class DownloadPage(QWidget):
             self.preview_sub.setText("Татах холбоосоо эхлээд оруулна уу.")
             return
         self.url_input.setText(url)
+
+        disk_warnings = check_low_disk_space(self.save_dir, min_gb=5.0)
+        if disk_warnings:
+            warn_msg = " ".join(disk_warnings)
+            logger.warning("Low disk space warning before download: %s", warn_msg)
+            if self.isVisible():
+                InfoBar.warning(
+                    title="Дискний зай бага байна",
+                    content=warn_msg,
+                    orient=Qt.Horizontal,
+                    isClosable=True,
+                    position=InfoBarPosition.TOP_RIGHT,
+                    duration=6000,
+                    parent=self,
+                )
 
         time_range, range_err = self._resolve_time_range()
         if range_err:
@@ -1060,61 +1098,92 @@ class DownloadPage(QWidget):
             self.task_manager.cancel_task(self.current_task_id)
             self.status_lbl.setText("CANCELLING...")
 
-    def _on_task_updated(self, task: DownloadTask):
-        if task.task_id != self.current_task_id:
+    def refresh(self):
+        if not getattr(self, "_alive", False) or not shiboken6.isValid(self):
             return
-
-        pct = int(task.progress)
-        self.ring.setValue(pct)
-        self.progress_bar.setValue(pct)
-        if task.status == DownloadStatus.DOWNLOADING and pct == 0 and task.speed_text and task.speed_text != "—":
-            self.status_lbl.setText(task.speed_text)
-        else:
-            self.status_lbl.setText(task.status.value)
-        self.lbl_speed.setText(f"Speed: {task.speed_text}")
-        self.lbl_eta.setText(f"ETA: {task.eta_text}")
-
-        if task.total_bytes > 0:
-            self.lbl_size.setText(f"File Size: {task.total_bytes / (1024*1024):.1f} MB")
-        if task.downloaded_bytes > 0:
-            self.lbl_done.setText(f"Downloaded: {task.downloaded_bytes / (1024*1024):.1f} MB")
-
-        if task.status == DownloadStatus.DOWNLOADING:
-            self.btn_pause.setIcon(FIF.PAUSE)
-            self.btn_pause.setText("PAUSE")
-            self.btn_pause.setVisible(True)
-            self.btn_cancel.setVisible(True)
-            self.graph.push_speed(task.speed_bps)
-            if task.title and task.title != task.url:
-                self.preview_title.setText(task.title[:65])
-
-        elif task.status == DownloadStatus.PAUSED:
-            self.btn_pause.setIcon(FIF.PLAY)
-            self.btn_pause.setText("RESUME")
-            self.btn_pause.setVisible(True)
-            self.btn_cancel.setVisible(True)
-
-        elif task.status in (DownloadStatus.COMPLETED, DownloadStatus.FAILED, DownloadStatus.CANCELLED):
-            self.current_task_id = None
-            self.btn_pause.setVisible(False)
-            self.btn_cancel.setVisible(False)
-            if task.status == DownloadStatus.FAILED:
-                err_msg = (task.error_message or "Таталт амжилтгүй боллоо.").strip()
-                self.preview_sub.setStyleSheet(f"color:{RED};font-size:13px;font-weight:600;background:transparent;")
-                self.preview_sub.setText(f"Алдаа: {err_msg[:260]}")
-            elif task.status == DownloadStatus.COMPLETED:
-                self.preview_sub.setStyleSheet(f"color:{GREEN};font-size:13px;font-weight:600;background:transparent;")
-                self.preview_sub.setText(f"Амжилттай хадгалагдлаа: {task.file_path}")
-            else:
-                self.preview_sub.setStyleSheet(f"color:{MUTED};font-size:13px;background:transparent;")
-                self.preview_sub.setText("Таталт цуцлагдлаа.")
+        if getattr(self, "_recent_dirty", False):
+            self._recent_dirty = False
             self._refresh_recent()
 
+    def _on_tasks_changed_recent(self):
+        if not getattr(self, "_alive", False) or not shiboken6.isValid(self):
+            return
+        if self.isVisible():
+            self._recent_dirty = False
+            self._refresh_recent()
+        else:
+            self._recent_dirty = True
+
+    def _on_task_updated(self, task: DownloadTask):
+        if not getattr(self, "_alive", False) or not shiboken6.isValid(self):
+            return
+        if task.task_id != self.current_task_id:
+            if task.status in (DownloadStatus.COMPLETED, DownloadStatus.FAILED, DownloadStatus.CANCELLED):
+                self._on_tasks_changed_recent()
+            return
+        try:
+            pct = int(task.progress)
+            self.ring.setValue(pct)
+            self.progress_bar.setValue(pct)
+            if task.status == DownloadStatus.DOWNLOADING and pct == 0 and task.speed_text and task.speed_text != "—":
+                self.status_lbl.setText(task.speed_text)
+            else:
+                self.status_lbl.setText(task.status.value)
+            self.lbl_speed.setText(f"Speed: {task.speed_text}")
+            self.lbl_eta.setText(f"ETA: {task.eta_text}")
+
+            if task.total_bytes > 0:
+                self.lbl_size.setText(f"File Size: {task.total_bytes / (1024*1024):.1f} MB")
+            if task.downloaded_bytes > 0:
+                self.lbl_done.setText(f"Downloaded: {task.downloaded_bytes / (1024*1024):.1f} MB")
+
+            if task.status == DownloadStatus.DOWNLOADING:
+                self.btn_pause.setIcon(FIF.PAUSE)
+                self.btn_pause.setText("PAUSE")
+                self.btn_pause.setVisible(True)
+                self.btn_cancel.setVisible(True)
+                self.graph.push_speed(task.speed_bps)
+                if task.title and task.title != task.url:
+                    self.preview_title.setText(task.title[:65])
+
+            elif task.status == DownloadStatus.PAUSED:
+                self.btn_pause.setIcon(FIF.PLAY)
+                self.btn_pause.setText("RESUME")
+                self.btn_pause.setVisible(True)
+                self.btn_cancel.setVisible(True)
+
+            elif task.status in (DownloadStatus.COMPLETED, DownloadStatus.FAILED, DownloadStatus.CANCELLED):
+                self.current_task_id = None
+                self.btn_pause.setVisible(False)
+                self.btn_cancel.setVisible(False)
+                if task.status == DownloadStatus.FAILED:
+                    err_msg = (task.error_message or "Таталт амжилтгүй боллоо.").strip()
+                    self.preview_sub.setStyleSheet(f"color:{RED};font-size:13px;font-weight:600;background:transparent;")
+                    self.preview_sub.setText(f"Алдаа: {err_msg[:260]}")
+                elif task.status == DownloadStatus.COMPLETED:
+                    self.preview_sub.setStyleSheet(f"color:{GREEN};font-size:13px;font-weight:600;background:transparent;")
+                    self.preview_sub.setText(f"Амжилттай хадгалагдлаа: {task.file_path}")
+                else:
+                    self.preview_sub.setStyleSheet(f"color:{MUTED};font-size:13px;background:transparent;")
+                    self.preview_sub.setText("Таталт цуцлагдлаа.")
+                self._refresh_recent()
+        except RuntimeError:
+            pass
+
     def _refresh_recent(self):
+        if not getattr(self, "_alive", False) or not shiboken6.isValid(self):
+            return
         while self.recent_items_box.count():
             item = self.recent_items_box.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+            w = item.widget()
+            if w and shiboken6.isValid(w):
+                try:
+                    w.blockSignals(True)
+                    w.hide()
+                    w.setParent(None)
+                    w.deleteLater()
+                except RuntimeError:
+                    pass
 
         rows = self.db.get_recent_tasks(limit=4)
         if not rows:

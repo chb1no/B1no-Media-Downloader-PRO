@@ -221,3 +221,85 @@ def reveal_in_folder(target_path: Path | str) -> bool:
     except Exception as exc:
         logger.warning("Failed to reveal %s in folder (%s): %s", p, cmd, exc)
         return False
+
+
+def get_task_temp_dir(save_dir: Path | str, task_id: str) -> Path:
+    """Create and return per-task temp directory `<save_dir>/_b1no_tmp/<task_id>` off C: Temp."""
+    base = Path(save_dir) if save_dir else (Path.home() / "Downloads")
+    safe_id = "".join(c for c in str(task_id or "tmp") if c.isalnum() or c in ("-", "_")) or "tmp"
+    task_dir = base / "_b1no_tmp" / safe_id
+    task_dir.mkdir(parents=True, exist_ok=True)
+    return task_dir
+
+
+def cleanup_task_temp_dir(save_dir: Path | str, task_id: str) -> None:
+    """Remove per-task `_b1no_tmp/<task_id>` and prune `_b1no_tmp` when empty."""
+    if not save_dir:
+        return
+    base = Path(save_dir)
+    tmp_root = base / "_b1no_tmp"
+    safe_id = "".join(c for c in str(task_id or "tmp") if c.isalnum() or c in ("-", "_")) or "tmp"
+    task_dir = tmp_root / safe_id
+    try:
+        if task_dir.exists():
+            shutil.rmtree(task_dir, ignore_errors=True)
+        if tmp_root.exists() and tmp_root.is_dir() and not any(tmp_root.iterdir()):
+            tmp_root.rmdir()
+    except Exception:
+        pass
+
+
+def build_temp_env(temp_dir: Optional[Path | str]) -> Optional[dict[str, str]]:
+    """Return environment dict pointing TMP/TEMP/TMPDIR to *temp_dir* for child processes."""
+    if not temp_dir:
+        return None
+    env = os.environ.copy()
+    t = str(temp_dir)
+    env["TMP"] = t
+    env["TEMP"] = t
+    env["TMPDIR"] = t
+    return env
+
+
+def get_free_disk_gb(target_path: Path | str) -> Optional[float]:
+    """Return free disk space in GiB for the drive containing *target_path*."""
+    try:
+        probe = Path(target_path).expanduser().resolve(strict=False)
+    except Exception:
+        probe = Path(target_path)
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    if not probe.exists():
+        return None
+    try:
+        usage = shutil.disk_usage(probe)
+        return usage.free / (1024 ** 3)
+    except Exception:
+        return None
+
+
+def check_low_disk_space(target_dir: Path | str, min_gb: float = 5.0) -> list[str]:
+    """Check target drive and C: drive (Windows) for < *min_gb* free space and return warning messages."""
+    warnings: list[str] = []
+    seen_drives: set[str] = set()
+
+    candidates: list[tuple[str, Path]] = []
+    tgt = Path(target_dir) if target_dir else (Path.home() / "Downloads")
+    tgt_drive = (tgt.drive or str(tgt)).upper()
+    candidates.append((tgt_drive or "Зорилтот", tgt))
+
+    if sys.platform == "win32" and Path("C:/").exists():
+        candidates.append(("C:", Path("C:/")))
+
+    for label, path_obj in candidates:
+        drive_key = (path_obj.drive or path_obj.anchor or str(path_obj)).rstrip("\\/").upper()
+        if drive_key in seen_drives:
+            continue
+        seen_drives.add(drive_key)
+        free_gb = get_free_disk_gb(path_obj)
+        if free_gb is not None and free_gb < min_gb:
+            disp = drive_key or label
+            warnings.append(
+                f"{disp} диск дээр ердөө {free_gb:.1f} GB сул зай үлдсэн байна ({min_gb:.0f} GB-аас бага)!"
+            )
+    return warnings

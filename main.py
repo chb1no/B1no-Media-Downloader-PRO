@@ -1,7 +1,9 @@
 import faulthandler
+import gc
 import logging
 import os
 import sys
+import threading
 from pathlib import Path
 
 IS_COMPILED = getattr(sys, "frozen", False) or ("__compiled__" in globals())
@@ -20,9 +22,14 @@ if IS_COMPILED:
     _exe_runtime_log = os.path.join(base_dir, "logs", "exe_runtime.log")
     _runtime_log_fp = open(_exe_runtime_log, "a", encoding="utf-8", buffering=1)
     sys.stderr = _runtime_log_fp
-    faulthandler.enable(file=_runtime_log_fp, all_threads=True)
 
 _debug_log = os.path.join(base_dir, "logs", "b1no_debug.log")
+_faulthandler_fp = open(_debug_log, "a", encoding="utf-8", buffering=1)
+try:
+    faulthandler.enable(file=_faulthandler_fp, all_threads=True)
+except Exception:
+    pass
+
 _log_handlers: list[logging.Handler] = [
     logging.FileHandler(_debug_log, encoding="utf-8"),
 ]
@@ -46,7 +53,16 @@ def _handle_uncaught_exception(exc_type, exc_value, exc_traceback):
     app_logger.critical("Uncaught exception", exc_info=(exc_type, exc_value, exc_traceback))
 
 
+def _handle_thread_exception(args):
+    app_logger.critical(
+        "Uncaught thread exception in %s",
+        getattr(args.thread, "name", "unknown"),
+        exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
+    )
+
+
 sys.excepthook = _handle_uncaught_exception
+threading.excepthook = _handle_thread_exception
 
 # Програм хаанаас ч ажилласан хажуу дахь bin/ хавтсыг (ffmpeg, deno, yt-dlp) таниулах
 from core.paths import apply_ytdlp_override_path, get_bin_dir, get_project_root
@@ -57,6 +73,7 @@ if BIN_DIR.exists():
     os.environ["PATH"] = str(BIN_DIR) + os.pathsep + os.environ.get("PATH", "")
 apply_ytdlp_override_path()
 
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QFontDatabase, QFont
 from ui.main_window import MainWindow
@@ -79,6 +96,25 @@ if __name__ == "__main__":
     app.setApplicationName("b1no Media")
     app.setWindowIcon(load_app_icon())
 
+    # Prevent Python cyclic GC from collecting PySide6 GUI wrappers on background QThreadPool worker threads
+    gc.disable()
+    _gc_ticks = [0]
+
+    def _run_main_thread_gc():
+        _gc_ticks[0] += 1
+        try:
+            if _gc_ticks[0] % 6 == 0:
+                gc.collect()
+            else:
+                gc.collect(1)
+        except Exception:
+            pass
+
+    _gc_timer = QTimer(app)
+    _gc_timer.setInterval(5000)
+    _gc_timer.timeout.connect(_run_main_thread_gc)
+    _gc_timer.start()
+
     fonts_dir = resolve_asset_path(os.path.join("assets", "fonts"))
     for font_file in ["Inter_24pt-Regular.ttf", "Rajdhani-Bold.ttf", "Orbitron-Bold.ttf"]:
         p = fonts_dir / font_file
@@ -90,4 +126,9 @@ if __name__ == "__main__":
     win = MainWindow()
     win.show()
 
-    sys.exit(app.exec())
+    try:
+        sys.exit(app.exec())
+    finally:
+        _gc_timer.stop()
+        gc.enable()
+        gc.collect()

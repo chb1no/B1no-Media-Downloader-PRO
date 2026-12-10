@@ -1,3 +1,5 @@
+import weakref
+import shiboken6
 from PySide6.QtCore import Qt, QRect, QTimer
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QLabel
@@ -113,13 +115,14 @@ class MainWindow(FluentWindow):
     def __init__(self):
         apply_fluent_theme()
         super().__init__()
+        self._alive = True
 
         self.setWindowTitle("b1no Media")
         self.setWindowIcon(load_app_icon())
         self._apply_centered_screen_geometry()
 
         self.db = DatabaseManager()
-        self.task_manager = TaskManager(self.db, max_concurrent=3)
+        self.task_manager = TaskManager(self.db, max_concurrent=1)
         self._auto_updater = None
 
         self._init_title_bar()
@@ -127,7 +130,10 @@ class MainWindow(FluentWindow):
         self._init_pages()
         self._init_clipboard_monitor()
         apply_window_backdrop(self)
-        QTimer.singleShot(3000, self._start_auto_update_check)
+        self._update_check_timer = QTimer(self)
+        self._update_check_timer.setSingleShot(True)
+        self._update_check_timer.timeout.connect(self._start_auto_update_check)
+        self._update_check_timer.start(3000)
 
     def _apply_centered_screen_geometry(self):
         screen = QApplication.primaryScreen()
@@ -290,21 +296,30 @@ class MainWindow(FluentWindow):
         return False
 
     def _on_clipboard_url(self, url: str):
-        self.switchTo(self.download_page)
-        if self.isMinimized():
-            self.showNormal()
-        elif not self.isVisible():
-            self.show()
-        self.raise_()
-        self.activateWindow()
-        self.download_page.accept_clipboard_url(url)
+        if not getattr(self, "_alive", False) or not shiboken6.isValid(self):
+            return
+        try:
+            self.switchTo(self.download_page)
+            if self.isMinimized():
+                self.showNormal()
+            elif not self.isVisible():
+                self.show()
+            self.raise_()
+            self.activateWindow()
+            self.download_page.accept_clipboard_url(url)
+        except RuntimeError:
+            pass
 
     def _on_settings_saved(self):
+        if not getattr(self, "_alive", False) or not shiboken6.isValid(self):
+            return
         cfg = self.db.get_all_settings()
         if hasattr(self, "clipboard_monitor"):
             self.clipboard_monitor.set_enabled(str(cfg.get("clipboard_monitor", "1")) != "0")
 
     def _start_auto_update_check(self):
+        if not getattr(self, "_alive", False) or not shiboken6.isValid(self):
+            return
         if self._auto_updater is not None and self._auto_updater.isRunning():
             return
         self._auto_updater = UpdateCheckerThread(manual=False, parent=self)
@@ -312,9 +327,14 @@ class MainWindow(FluentWindow):
         self._auto_updater.start()
 
     def _on_auto_update_available(self, info: dict):
+        if not getattr(self, "_alive", False) or not shiboken6.isValid(self):
+            return
         prompt_and_install_update(self, info, on_before_exit=self._cleanup_before_exit)
 
     def _cleanup_before_exit(self):
+        self._alive = False
+        if hasattr(self, "_update_check_timer"):
+            self._update_check_timer.stop()
         if hasattr(self, "clipboard_monitor"):
             self.clipboard_monitor.set_enabled(False)
         if hasattr(self, "browser_page") and hasattr(self.browser_page, "bridge"):
@@ -324,6 +344,9 @@ class MainWindow(FluentWindow):
         self.close()
 
     def closeEvent(self, event):
+        self._alive = False
+        if hasattr(self, "_update_check_timer"):
+            self._update_check_timer.stop()
         if hasattr(self, "clipboard_monitor"):
             self.clipboard_monitor.set_enabled(False)
         if hasattr(self, "browser_page") and hasattr(self.browser_page, "bridge"):
@@ -341,9 +364,26 @@ class MainWindow(FluentWindow):
         super().closeEvent(event)
 
     def _on_page_changed(self, _index: int):
+        if not getattr(self, "_alive", False) or not shiboken6.isValid(self):
+            return
         page = self.stackedWidget.currentWidget()
         if page is not None and hasattr(page, "refresh"):
-            page.refresh()
+            page_ref = weakref.ref(page)
+            self_ref = weakref.ref(self)
+            QTimer.singleShot(0, lambda sr=self_ref, pr=page_ref: MainWindow._safe_refresh_page(sr, pr))
+
+    @staticmethod
+    def _safe_refresh_page(self_ref: weakref.ref, page_ref: weakref.ref):
+        try:
+            win = self_ref()
+            page = page_ref()
+            if win is None or page is None or not getattr(win, "_alive", False):
+                return
+            if shiboken6.isValid(win) and shiboken6.isValid(page):
+                if win.stackedWidget.currentWidget() is page and hasattr(page, "refresh"):
+                    page.refresh()
+        except RuntimeError:
+            pass
 
     def switch_page(self, idx: int):
         if 0 <= idx < len(self.pages):

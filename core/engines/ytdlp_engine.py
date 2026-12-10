@@ -30,6 +30,7 @@ from core.ffmpeg_tools import (
 )
 from core.models import DownloadTask, DownloadStatus
 from core.nexonic_profiles import NexonicProfileManager
+from core.paths import build_temp_env, cleanup_task_temp_dir, get_task_temp_dir
 
 LOG_DIR = Path(__file__).resolve().parents[2] / "logs"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -37,7 +38,7 @@ LOG_FILE = LOG_DIR / "b1no_debug.log"
 
 logger = logging.getLogger("B1noEngine")
 logger.setLevel(logging.DEBUG)
-if not logger.handlers:
+if not logger.handlers and not logging.getLogger().handlers:
     fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", "%H:%M:%S")
     fh = logging.FileHandler(LOG_FILE, encoding="utf-8")
     fh.setFormatter(fmt)
@@ -54,20 +55,45 @@ class _DownloadPausedException(Exception):
 
 class _YtDlpLogAdapter:
     def debug(self, msg):
-        if msg and not msg.startswith("[debug]"):
-            logger.debug(f"[yt-dlp] {msg}")
+        if not msg or msg.startswith("[debug]"):
+            return
+        cleaned = _clean_ansi(str(msg))
+        if "[download]" in cleaned and "%" in cleaned and "Destination:" not in cleaned:
+            return
+        logger.debug(f"[yt-dlp] {cleaned}")
 
     def warning(self, msg):
         if msg:
-            logger.warning(f"[yt-dlp] {msg}")
+            logger.warning(f"[yt-dlp] {_clean_ansi(str(msg))}")
 
     def error(self, msg):
         if msg:
-            logger.error(f"[yt-dlp] {msg}")
+            logger.error(f"[yt-dlp] {_clean_ansi(str(msg))}")
 
 
 def _clean_ansi(text: str) -> str:
-    return re.sub(r"\x1b\[[0-9;]*m", "", text or "")
+    return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text or "")
+
+
+def _clean_stream_stem(raw_name: str) -> str:
+    """Strip yt-dlp intermediate fragment/stream suffixes (.part, .f401, .f140)."""
+    s = Path(raw_name).name
+    while True:
+        prev = s
+        s = re.sub(r"\.(?:part|ytdl)$", "", s, flags=re.IGNORECASE)
+        if s == prev:
+            break
+    stem = Path(s).stem
+    stem = re.sub(r"\.f\d+$", "", stem, flags=re.IGNORECASE).strip()
+    return stem
+
+
+def _is_temp_stream_artifact(path_str: str) -> bool:
+    low = (path_str or "").lower()
+    if "_b1no_tmp" in low or low.endswith((".part", ".ytdl")):
+        return True
+    stem = Path(low).stem
+    return bool(re.search(r"\.f\d+$", stem))
 
 
 def _format_bytes(size: float) -> str:
@@ -1163,6 +1189,9 @@ class YtDlpEngine(BaseDownloadEngine):
         strategy_idx: int,
         use_cookie: bool,
         extra_headers: Optional[dict],
+        save_dir: Optional[Path] = None,
+        temp_dir: Optional[Path] = None,
+        pp_hook: Optional[Callable[[dict], None]] = None,
     ) -> dict:
         detected_by = getattr(task, "detected_by", "") or ""
         referer = getattr(task, "referer", "") or ""
@@ -1197,8 +1226,16 @@ class YtDlpEngine(BaseDownloadEngine):
             video_format_id=video_format_id,
             audio_format_id=audio_format_id,
         )
-        opts["outtmpl"] = outtmpl_str
+        if temp_dir is not None and save_dir is not None:
+            opts["paths"] = {"home": str(save_dir), "temp": str(temp_dir)}
+            rel_outtmpl = Path(outtmpl_str).name
+            opts["outtmpl"] = rel_outtmpl
+        else:
+            rel_outtmpl = outtmpl_str
+            opts["outtmpl"] = outtmpl_str
         opts["progress_hooks"] = [hook]
+        if pp_hook is not None:
+            opts["postprocessor_hooks"] = [pp_hook]
         opts["continuedl"] = True
 
         if parsed_range is not None:
@@ -1225,8 +1262,8 @@ class YtDlpEngine(BaseDownloadEngine):
             opts["merge_output_format"] = "mp4"
             if is_hls:
                 # Ensure .txt and extensionless HLS manifests write as .mp4 rather than .txt
-                if outtmpl_str.endswith(".%(ext)s"):
-                    opts["outtmpl"] = outtmpl_str[:-7] + ".mp4"
+                if rel_outtmpl.endswith(".%(ext)s"):
+                    opts["outtmpl"] = rel_outtmpl[:-7] + ".mp4"
                 if self.has_ffmpeg:
                     opts.setdefault("postprocessors", []).append(
                         {"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"}
@@ -2050,6 +2087,7 @@ class YtDlpEngine(BaseDownloadEngine):
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=build_temp_env(get_task_temp_dir(file_path.parent, task.task_id if task else "aac_fix")),
             creationflags=_no_window_flags(),
         )
         assert proc.stdout is not None
@@ -2118,16 +2156,111 @@ class YtDlpEngine(BaseDownloadEngine):
         tmp_path.unlink(missing_ok=True)
         return False
 
+    _CODEC_DISPLAY_NAMES = {
+        "h264": "H.264",
+        "av1": "AV1",
+        "vp9": "VP9",
+    }
+
+    @classmethod
+    def _format_codec_badge(cls, actual_fam: Optional[str], requested_vc: str, raw_vcodec: str = "") -> tuple[str, str]:
+        fam = (actual_fam or "").lower()
+        label = cls._CODEC_DISPLAY_NAMES.get(fam) or (
+            str(raw_vcodec or "").split(".")[0].upper() if str(raw_vcodec or "").lower() not in ("", "none", "—") else ""
+        )
+        if not label:
+            return "", ""
+        req = cls._normalize_video_codec(requested_vc)
+        if req == "h264":
+            badge = "[H.264]" if fam == "h264" else f"[{label} fallback]"
+        else:
+            badge = f"[{label}]"
+        return label, badge
+
+    def _apply_stream_metadata_from_info(self, task: DownloadTask, info_dict: Optional[dict]) -> None:
+        if not isinstance(info_dict, dict):
+            return
+        if task.format_code in ("MP3", "MP3 HQ"):
+            task.actual_vcodec = "MP3"
+            task.codec_badge = "[MP3]"
+            abr = float(info_dict.get("abr") or info_dict.get("tbr") or 0)
+            if abr > 0:
+                task.bitrate_text = f"{int(round(abr))}Kbps"
+            return
+
+        req_fmts = info_dict.get("requested_formats")
+        vfmt = None
+        if isinstance(req_fmts, (list, tuple)) and req_fmts:
+            vfmt = next(
+                (f for f in req_fmts if isinstance(f, dict) and str(f.get("vcodec") or "none").lower() not in ("", "none")),
+                None,
+            )
+        if vfmt is None:
+            vfmt = info_dict
+
+        raw_vc = str(vfmt.get("vcodec") or "").strip()
+        if raw_vc.lower() in ("", "none"):
+            return
+
+        fam = self._classify_vcodec_family(raw_vc)
+        req_vc = self._normalize_video_codec(getattr(task, "video_codec", "auto"))
+        label, badge = self._format_codec_badge(fam, req_vc, raw_vc)
+        if label:
+            task.actual_vcodec = label
+        if badge:
+            task.codec_badge = badge
+
+        tier = self._classify_format_tier(vfmt)
+        h = int(vfmt.get("height") or 0)
+        if tier:
+            task.resolution = f"{tier}p"
+        elif h > 0:
+            task.resolution = f"{h}p"
+
+        fps = float(vfmt.get("fps") or 0)
+        if fps > 0:
+            task.fps = f"{int(round(fps))}fps"
+
+        br = float(vfmt.get("vbr") or vfmt.get("tbr") or info_dict.get("tbr") or 0)
+        if br >= 1000:
+            task.bitrate_text = f"{br / 1000:.1f}Mbps"
+        elif br > 0:
+            task.bitrate_text = f"{int(round(br))}Kbps"
+
     def _sync_output_resolution_tag(self, task: DownloadTask) -> None:
-        """Align filename [XXXp] badge and task.resolution with the probed video resolution."""
-        if task.format_code in ("MP3", "MP3 HQ") or not task.file_path:
+        """Align filename [XXXp] badge, resolution, and actual codec/bitrate badge with the probed file."""
+        if not task.file_path:
             return
         fp = Path(task.file_path)
         if not fp.exists() or not fp.is_file():
             return
+        fsize = fp.stat().st_size
+        if fsize > 0 and task.total_bytes <= 0:
+            task.total_bytes = fsize
         meta = probe_media(fp)
+        if task.format_code in ("MP3", "MP3 HQ"):
+            task.actual_vcodec = "MP3"
+            task.codec_badge = "[MP3]"
+            if not task.bitrate_text and meta.get("ok") and float(meta.get("duration_sec") or 0) > 0 and fsize > 0:
+                kbps = (fsize * 8.0) / (float(meta["duration_sec"]) * 1000.0)
+                task.bitrate_text = f"{int(round(kbps))}Kbps"
+            return
         if not meta.get("ok"):
             return
+
+        raw_vc = str(meta.get("vcodec") or "").strip()
+        fam = self._classify_vcodec_family(raw_vc)
+        req_vc = self._normalize_video_codec(getattr(task, "video_codec", "auto"))
+        label, badge = self._format_codec_badge(fam, req_vc, raw_vc)
+        if label:
+            task.actual_vcodec = label
+        if badge:
+            task.codec_badge = badge
+
+        if not task.bitrate_text and float(meta.get("duration_sec") or 0) > 0 and fsize > 0:
+            kbps = (fsize * 8.0) / (float(meta["duration_sec"]) * 1000.0)
+            task.bitrate_text = f"{kbps / 1000.0:.1f}Mbps" if kbps >= 1000 else f"{int(round(kbps))}Kbps"
+
         w = int(meta.get("width") or 0)
         h = int(meta.get("height") or 0)
         if w <= 0 and h <= 0:
@@ -2177,6 +2310,7 @@ class YtDlpEngine(BaseDownloadEngine):
         )
         save_dir = Path(task.save_dir or (Path.home() / "Downloads"))
         save_dir.mkdir(parents=True, exist_ok=True)
+        task_tmp_dir = get_task_temp_dir(save_dir, task.task_id)
 
         range_tag = _format_range_tag(parsed_range[0], parsed_range[1]) if parsed_range is not None else ""
         page_title = getattr(task, "page_title", "") or ""
@@ -2221,29 +2355,81 @@ class YtDlpEngine(BaseDownloadEngine):
                 speed = d.get("speed") or 0.0
                 eta = d.get("eta")
 
+                pct_val: Optional[float] = None
+                if total > 0:
+                    pct_val = round((downloaded / total) * 100, 1)
+                else:
+                    pct_str = _clean_ansi(str(d.get("_percent_str") or "")).strip()
+                    m_pct = re.search(r"(\d+(?:\.\d+)?)\s*%", pct_str)
+                    if m_pct:
+                        pct_val = min(99.9, max(0.0, float(m_pct.group(1))))
+
+                spd_str = _clean_ansi(str(d.get("_speed_str") or "")).strip()
+                if speed:
+                    speed_disp = f"{_format_bytes(speed)}/s"
+                elif spd_str and spd_str.lower() not in ("n/a", "unknown", "~"):
+                    speed_disp = spd_str
+                else:
+                    speed_disp = "—"
+
+                eta_str = _clean_ansi(str(d.get("_eta_str") or "")).strip()
+                if eta is not None:
+                    eta_disp = _format_duration(eta)
+                elif eta_str and eta_str.lower() not in ("n/a", "unknown", "unknown eta"):
+                    eta_disp = eta_str
+                else:
+                    eta_disp = "—"
+
                 task.status = DownloadStatus.DOWNLOADING
                 task.total_bytes = int(total)
                 task.downloaded_bytes = int(downloaded)
                 task.speed_bps = float(speed)
-                task.speed_text = f"{_format_bytes(speed)}/s" if speed else "—"
-                task.eta_text = _format_duration(eta) if eta is not None else "—"
-                if total > 0:
-                    task.progress = round((downloaded / total) * 100, 1)
+                task.speed_text = speed_disp
+                task.eta_text = eta_disp
+                if pct_val is not None:
+                    task.progress = pct_val
+                if not task.actual_vcodec and d.get("info_dict"):
+                    self._apply_stream_metadata_from_info(task, d.get("info_dict"))
                 if d.get("filename"):
-                    task.file_path = d["filename"]
-                    stem = Path(d["filename"]).stem
-                    if stem and not stem.lower().startswith("master"):
-                        task.title = stem
+                    fname = str(d["filename"])
+                    if not _is_temp_stream_artifact(fname):
+                        task.file_path = fname
+                    clean_stem = _clean_stream_stem(fname)
+                    cur_t = (task.title or "").strip()
+                    if clean_stem and not clean_stem.lower().startswith("master"):
+                        if not cur_t or cur_t.startswith("http") or cur_t.lower() in _GENERIC_TITLES:
+                            task.title = clean_stem
                 progress_cb(task)
 
             elif status == "finished":
                 last_emit_time[0] = 0.0
                 task.progress = 99.0
-                task.speed_text = "Merging..."
+                task.speed_text = "Merge хийж байна..."
                 task.eta_text = "00:00"
                 if d.get("filename"):
-                    task.file_path = d["filename"]
+                    fname = str(d["filename"])
+                    if not _is_temp_stream_artifact(fname):
+                        task.file_path = fname
                 progress_cb(task)
+
+        def pp_hook(d: dict):
+            ctrl = get_control_state()
+            if ctrl == "CANCEL":
+                raise yt_dlp.utils.DownloadCancelled("User cancelled")
+            if ctrl == "PAUSE":
+                raise _DownloadPausedException("User paused")
+            if d.get("status") == "started":
+                task.status = DownloadStatus.MERGING
+                task.progress = max(float(task.progress or 0.0), 99.0)
+                task.speed_text = "Merge хийж байна..."
+                task.eta_text = "00:00"
+                progress_cb(task)
+            elif d.get("status") == "finished":
+                info_dict = d.get("info_dict") or {}
+                self._apply_stream_metadata_from_info(task, info_dict)
+                fp = str(info_dict.get("filepath") or "").strip()
+                if fp and not _is_temp_stream_artifact(fp):
+                    task.file_path = fp
 
         attempts = [(0, False), (1, False), (2, False), (0, True)]
 
@@ -2260,6 +2446,9 @@ class YtDlpEngine(BaseDownloadEngine):
                 strategy_idx=idx,
                 use_cookie=use_cookie,
                 extra_headers=extra_headers,
+                save_dir=save_dir,
+                temp_dir=task_tmp_dir,
+                pp_hook=pp_hook,
             )
 
             try:
@@ -2273,7 +2462,13 @@ class YtDlpEngine(BaseDownloadEngine):
                     try:
                         probe_opts = {
                             k: v for k, v in opts.items()
-                            if k not in ("download_ranges", "force_keyframes_at_cuts", "postprocessors", "progress_hooks")
+                            if k not in (
+                                "download_ranges",
+                                "force_keyframes_at_cuts",
+                                "postprocessors",
+                                "progress_hooks",
+                                "postprocessor_hooks",
+                            )
                         }
                         proxy_url = opts.get("proxy")
                         for retry_round in range(2):
@@ -2343,6 +2538,7 @@ class YtDlpEngine(BaseDownloadEngine):
                                     continue
                             if range_ok:
                                 self._sync_output_resolution_tag(task)
+                                cleanup_task_temp_dir(save_dir, task.task_id)
                                 task.status = DownloadStatus.COMPLETED
                                 task.progress = 100.0
                                 task.speed_bps = 0.0
@@ -2409,6 +2605,7 @@ class YtDlpEngine(BaseDownloadEngine):
                 with yt_dlp.YoutubeDL(opts) as ydl:
                     info = ydl.extract_info(target_url, download=True)
                     if info:
+                        self._apply_stream_metadata_from_info(task, info)
                         if not has_explicit_filename:
                             extracted = (info.get("title") or "").strip()
                             if extracted and extracted.lower() not in ("master", "index", "playlist"):
@@ -2430,10 +2627,12 @@ class YtDlpEngine(BaseDownloadEngine):
                         if isinstance(outtmpl_val, dict):
                             outtmpl_val = outtmpl_val.get("default", "")
                         if task.format_code not in ("MP3", "MP3 HQ") and not Path(final_path).exists() and str(outtmpl_val or "").endswith(".mp4"):
-                            final_path = str(outtmpl_val)
+                            cand_out = Path(str(outtmpl_val))
+                            final_path = str(cand_out if cand_out.is_absolute() else (save_dir / cand_out))
                         task.file_path = final_path
-                        if Path(final_path).stem:
-                            task.title = Path(final_path).stem
+                        clean_final_stem = _clean_stream_stem(final_path)
+                        if clean_final_stem:
+                            task.title = clean_final_stem
                         if parsed_range is not None and Path(final_path).exists() and task.format_code not in ("MP3", "MP3 HQ"):
                             fb_meta = probe_media(final_path)
                             logger.info(
@@ -2520,6 +2719,7 @@ class YtDlpEngine(BaseDownloadEngine):
                         )
 
                 self._sync_output_resolution_tag(task)
+                cleanup_task_temp_dir(save_dir, task.task_id)
                 task.status = DownloadStatus.COMPLETED
                 task.progress = 100.0
                 task.speed_bps = 0.0
@@ -2540,6 +2740,7 @@ class YtDlpEngine(BaseDownloadEngine):
 
             except yt_dlp.utils.DownloadCancelled:
                 logger.info(f"Task [{task.task_id}] CANCELLED")
+                cleanup_task_temp_dir(save_dir, task.task_id)
                 task.status = DownloadStatus.CANCELLED
                 task.speed_bps = 0.0
                 task.speed_text = "Cancelled"
@@ -2552,6 +2753,7 @@ class YtDlpEngine(BaseDownloadEngine):
                 logger.error(f"Task [{task.task_id}] strategy #{idx} error: {last_error}")
                 continue
 
+        cleanup_task_temp_dir(save_dir, task.task_id)
         task.status = DownloadStatus.FAILED
         task.speed_bps = 0.0
         task.speed_text = "Failed"
@@ -2561,29 +2763,64 @@ class YtDlpEngine(BaseDownloadEngine):
         return task
 
     @staticmethod
-    def _flatten_playlist_entries(entries: list, depth: int = 0) -> list[dict]:
+    def _flatten_playlist_entries(entries: list, depth: int = 0, stats: Optional[dict] = None) -> list[dict]:
         """Collect flat video entries across playlists and YouTube channel tabs."""
+        if stats is None:
+            stats = {"raw_leaf_count": 0, "skipped_none": 0, "skipped_tab": 0}
         items: list[dict] = []
         for e in entries or []:
             if not isinstance(e, dict):
+                stats["raw_leaf_count"] += 1
+                stats["skipped_none"] += 1
                 continue
             nested = e.get("entries")
-            if nested and depth < 2:
-                items.extend(YtDlpEngine._flatten_playlist_entries(list(nested), depth + 1))
-                continue
+            if nested is not None and not isinstance(nested, (str, bytes, dict)) and depth < 2:
+                nested_list = list(nested)
+                if nested_list:
+                    items.extend(YtDlpEngine._flatten_playlist_entries(nested_list, depth + 1, stats=stats))
+                    continue
             entry_type = str(e.get("_type") or "").lower()
             ie_key = str(e.get("ie_key") or "").lower()
             e_url = str(e.get("url") or e.get("webpage_url") or "")
             if entry_type == "playlist" or ie_key == "youtubetab":
+                stats["skipped_tab"] += 1
                 continue
             if entry_type == "url" and re.search(
                 r"/(videos|shorts|streams|live|playlists|featured|community|about)(?:\?|#|$)",
                 e_url,
                 re.IGNORECASE,
             ):
+                stats["skipped_tab"] += 1
                 continue
+            stats["raw_leaf_count"] += 1
             items.append(e)
         return items
+
+    @staticmethod
+    def _is_unavailable_playlist_entry(e: dict) -> bool:
+        title = str(e.get("title") or "").strip().lower()
+        availability = str(e.get("availability") or "").strip().lower()
+        if title in (
+            "[private video]",
+            "[deleted video]",
+            "[unavailable video]",
+            "private video",
+            "deleted video",
+        ):
+            return True
+        if availability in ("private", "premium_only", "subscriber_only", "needs_auth"):
+            return True
+        return False
+
+    @staticmethod
+    def _detect_mix_radio(url: str, info: Optional[dict] = None) -> bool:
+        if re.search(r"[?&]list=RD", url or "", re.IGNORECASE) or "start_radio=1" in (url or "").lower():
+            return True
+        if isinstance(info, dict):
+            pl_id = str(info.get("id") or "").upper()
+            if pl_id.startswith("RD"):
+                return True
+        return False
 
     @staticmethod
     def _find_channel_videos_tab(entries: list, original_url: str) -> Optional[str]:
@@ -2606,19 +2843,24 @@ class YtDlpEngine(BaseDownloadEngine):
 
     def extract_playlist(self, url: str) -> dict:
         target_url = normalize_input_url(url)
-        logger.info(f"=== PLAYLIST EXTRACT START: {target_url} ===")
+        playlist_limit = 300
+        is_mix_radio = self._detect_mix_radio(target_url, None)
+        logger.info("=== PLAYLIST EXTRACT START: %s (mix_radio=%s, limit=%d) ===", target_url, is_mix_radio, playlist_limit)
         opts = self._base_opts(strategy_idx=0, use_cookies=bool(self.browser_for_cookies), url=target_url)
         opts["extract_flat"] = "in_playlist"
         opts["noplaylist"] = False
-        opts["playlistend"] = 150
+        opts["ignoreerrors"] = True
+        opts["playlistend"] = playlist_limit
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(target_url, download=False)
                 if not info:
+                    logger.warning("=== PLAYLIST EXTRACT EMPTY: %s ===", target_url)
                     return {"ok": False, "error": "Жагсаалт эсвэл сувгийн мэдээлэл олдсонгүй."}
 
+                flat_stats = {"raw_leaf_count": 0, "skipped_none": 0, "skipped_tab": 0}
                 raw_entries = list(info.get("entries") or [])
-                flat_entries = self._flatten_playlist_entries(raw_entries)
+                flat_entries = self._flatten_playlist_entries(raw_entries, stats=flat_stats)
                 if not flat_entries and raw_entries:
                     tab_url = self._find_channel_videos_tab(raw_entries, target_url)
                     if tab_url and tab_url != target_url:
@@ -2626,20 +2868,42 @@ class YtDlpEngine(BaseDownloadEngine):
                         sub_info = ydl.extract_info(tab_url, download=False)
                         if sub_info:
                             info = sub_info
-                            flat_entries = self._flatten_playlist_entries(list(sub_info.get("entries") or []))
+                            flat_stats = {"raw_leaf_count": 0, "skipped_none": 0, "skipped_tab": 0}
+                            raw_entries = list(sub_info.get("entries") or [])
+                            flat_entries = self._flatten_playlist_entries(raw_entries, stats=flat_stats)
+
+                is_mix_radio = self._detect_mix_radio(target_url, info)
+                raw_reported = info.get("playlist_count")
+                try:
+                    reported_total = int(raw_reported) if raw_reported is not None else None
+                except Exception:
+                    reported_total = None
 
                 platform_name = (info.get("extractor_key") or "YOUTUBE").upper().replace("TAB", "") or "YOUTUBE"
                 videos = []
+                seen_keys: set[str] = set()
+                skipped_unavailable = 0
+                skipped_no_url = 0
+                skipped_duplicate = 0
+
                 for idx, e in enumerate(flat_entries, 1):
+                    if self._is_unavailable_playlist_entry(e):
+                        skipped_unavailable += 1
+                        continue
                     vid_url = str(e.get("webpage_url") or e.get("url") or "").strip()
                     vid_id = str(e.get("id") or "").strip()
                     if vid_id and not vid_url.startswith("http"):
                         vid_url = f"https://www.youtube.com/watch?v={vid_id}"
                     if not vid_url:
+                        skipped_no_url += 1
                         continue
+                    dedup_key = f"id:{vid_id}" if vid_id else f"url:{vid_url}"
+                    if dedup_key in seen_keys:
+                        skipped_duplicate += 1
+                        continue
+                    seen_keys.add(dedup_key)
+
                     title = str(e.get("title") or "").strip()
-                    if title in ("[Private video]", "[Deleted video]") and not vid_url:
-                        continue
                     videos.append({
                         "index": len(videos) + 1,
                         "id": vid_id,
@@ -2648,11 +2912,56 @@ class YtDlpEngine(BaseDownloadEngine):
                         "url": vid_url,
                         "platform": platform_name,
                     })
+
+                active_count = len(videos)
+                raw_count = max(flat_stats["raw_leaf_count"], len(flat_entries))
+                skipped_unavail_total = flat_stats["skipped_none"] + skipped_unavailable
+                effective_expected = reported_total if (reported_total is not None and reported_total > raw_count) else raw_count
+                unreturned_count = max(0, (reported_total - raw_count) if reported_total is not None else 0)
+                capped_by_limit = bool(
+                    len(raw_entries) >= playlist_limit
+                    or (reported_total is not None and reported_total > playlist_limit)
+                )
+
+                stats = {
+                    "active_count": active_count,
+                    "raw_count": raw_count,
+                    "reported_total": reported_total,
+                    "expected_total": effective_expected,
+                    "skipped_unavailable": skipped_unavail_total,
+                    "skipped_no_url": skipped_no_url,
+                    "skipped_duplicate": skipped_duplicate,
+                    "skipped_tab": flat_stats["skipped_tab"],
+                    "unreturned_count": unreturned_count,
+                    "is_mix_radio": is_mix_radio,
+                    "capped_by_limit": capped_by_limit,
+                    "playlist_limit": playlist_limit,
+                }
+                pl_title = info.get("title") or info.get("channel") or "Playlist"
+                logger.info(
+                    "=== PLAYLIST EXTRACT SUMMARY: title=%r raw_entries=%d raw_leaf=%d reported_total=%s -> "
+                    "kept=%d | filtered: unavail_or_deleted=%d no_url=%d duplicate=%d tab_or_sub=%d "
+                    "unreturned=%d limit_capped=%s(limit=%d) mix_radio=%s ===",
+                    pl_title,
+                    len(raw_entries),
+                    raw_count,
+                    reported_total,
+                    active_count,
+                    skipped_unavail_total,
+                    skipped_no_url,
+                    skipped_duplicate,
+                    flat_stats["skipped_tab"],
+                    unreturned_count,
+                    capped_by_limit,
+                    playlist_limit,
+                    is_mix_radio,
+                )
                 return {
                     "ok": True,
-                    "playlist_title": info.get("title") or info.get("channel") or "Playlist",
+                    "playlist_title": pl_title,
                     "platform": platform_name,
                     "videos": videos,
+                    "stats": stats,
                 }
         except Exception as e:
             err = _clean_ansi(str(e))
