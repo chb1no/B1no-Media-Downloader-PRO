@@ -279,6 +279,8 @@ class MainWindow(FluentWindow):
         for page, name in zip(self.pages, route_names):
             page.setObjectName(name)
 
+        # Disable PopUpAniStackedWidget slide animation so rapid/live page switches never tear frames
+        self.stackedWidget.setAnimationEnabled(False)
         # Preserve inner workspace padding expected by pages inside StackedWidget
         self.stackedWidget.hBoxLayout.setContentsMargins(18, 12, 18, 12)
 
@@ -452,6 +454,8 @@ class MainWindow(FluentWindow):
     def switch_page(self, idx: int):
         if 0 <= idx < len(self.pages):
             page = self.pages[idx]
+            if self.stackedWidget.currentWidget() is page:
+                if hasattr(page, "refresh"):
+                    page.refresh()
+                return
             self.switchTo(page)
-            if hasattr(page, "refresh"):
-                page.refresh()

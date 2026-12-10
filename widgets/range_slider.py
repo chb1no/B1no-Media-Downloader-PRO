@@ -98,6 +98,7 @@ class RangeSlider(QWidget):
         self._parser: Callable[[str], Optional[float]] = parse_timecode
         self._preview_provider: Optional[Callable[[int], Optional[QPixmap]]] = None
         self._preview_popup: Optional[PreviewPopup] = None
+        self._popup_holder: list[Optional[PreviewPopup]] = [None]
         self._preview_last_val: int = -1
         self._preview_anchor: Optional[tuple[int, int]] = None
 
@@ -112,6 +113,30 @@ class RangeSlider(QWidget):
         self.setMouseTracking(True)
         self._bubble_height = self._DEFAULT_BUBBLE_HEIGHT
         self._sync_metrics()
+        holder = self._popup_holder
+        self.destroyed.connect(lambda *_args, h=holder: RangeSlider._cleanup_popup_holder(h))
+
+    @staticmethod
+    def _cleanup_popup_holder(holder: list[Optional[PreviewPopup]]) -> None:
+        pop = holder[0] if holder else None
+        if holder:
+            holder[0] = None
+        if pop is not None:
+            try:
+                pop.hide()
+                pop.close()
+                pop.deleteLater()
+            except RuntimeError:
+                pass
+
+    def _dispose_popup_ref(self) -> None:
+        self._preview_popup = None
+        RangeSlider._cleanup_popup_holder(self._popup_holder)
+
+    def closeEvent(self, event) -> None:
+        self._hide_preview()
+        self._dispose_popup_ref()
+        super().closeEvent(event)
 
     @staticmethod
     def _default_formatter(val: int) -> str:
@@ -142,6 +167,7 @@ class RangeSlider(QWidget):
         self._preview_last_val = -1
         if provider is None:
             self._hide_preview()
+            self._dispose_popup_ref()
 
     def refreshPreview(self) -> None:
         if self._preview_anchor is not None and self._preview_provider is not None:
@@ -166,11 +192,13 @@ class RangeSlider(QWidget):
                 return
             if self._preview_popup is None:
                 self._preview_popup = PreviewPopup()
+                self._popup_holder[0] = self._preview_popup
             try:
                 self._preview_popup.setPreview(frame, self._formatter(int(value)))
                 self._preview_popup.show()
             except RuntimeError:
                 self._preview_popup = PreviewPopup()
+                self._popup_holder[0] = self._preview_popup
                 self._preview_popup.setPreview(frame, self._formatter(int(value)))
                 self._preview_popup.show()
 

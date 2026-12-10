@@ -5,7 +5,7 @@ import weakref
 import shiboken6
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QFileDialog
+from PySide6.QtWidgets import QApplication, QWidget, QVBoxLayout, QHBoxLayout, QFileDialog
 from qfluentwidgets import (
     CaptionLabel,
     CardWidget,
@@ -18,11 +18,10 @@ from qfluentwidgets import (
     PrimaryPushButton,
     ProgressBar,
     PushButton,
-    SmoothScrollArea,
     ToolButton,
 )
 from ui.theme import CYAN, FONT_UI, GREEN, MUTED, ORANGE, RED
-from widgets.neon_widgets import NeonCard
+from widgets.neon_widgets import FastScrollArea, NeonCard
 from core.engines.ytdlp_engine import normalize_input_url
 from core.models import DownloadStatus, DownloadTask
 from core.paths import check_low_disk_space
@@ -72,10 +71,16 @@ class PlaylistPage(QWidget):
         self._alive = True
         self._syncing_combos = False
         self._suppress_selection_signal = False
+        self._batch_ui_dirty = False
         self._sample_streams: list[dict] = []
+        self._all_videos: list[dict] = []
+        self._selected_indices: set[int] = set()
         self.rows: list[_PlaylistRow] = []
         self._row_by_key: dict[str, _PlaylistRow] = {}
+        self._row_by_index: dict[int, _PlaylistRow] = {}
         self._task_row_map: dict[str, _PlaylistRow] = {}
+        self._task_video_map: dict[str, dict] = {}
+        self._batch_tasks: dict[str, DownloadTask] = {}
         self._batch_statuses: dict[str, DownloadStatus] = {}
         self._active_progress_map: dict[str, tuple[int, str, float, str]] = {}
         self._render_queue: list[dict] = []
@@ -196,7 +201,8 @@ class PlaylistPage(QWidget):
         row3 = QHBoxLayout()
         row3.setSpacing(10)
         self.status_lbl = CaptionLabel("Бэлэн")
-        self.status_lbl.setWordWrap(True)
+        self.status_lbl.setWordWrap(False)
+        self.status_lbl.setFixedHeight(20)
         self.status_lbl.setStyleSheet(f"color:{CYAN};font-size:12px;font-weight:600;background:transparent;")
 
         self.selected_badge = CaptionLabel("")
@@ -220,7 +226,7 @@ class PlaylistPage(QWidget):
         tl.addLayout(row3)
         root.addWidget(top)
 
-        self.scroll_area = SmoothScrollArea()
+        self.scroll_area = FastScrollArea()
         self.scroll_area.setWidgetResizable(True)
         self.scroll_area.setStyleSheet("QScrollArea{background:transparent;border:none;}")
         self.list_container = QWidget()
@@ -254,12 +260,27 @@ class PlaylistPage(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        if getattr(self, "_alive", False) and self._render_queue and not self._render_timer.isActive():
-            self._render_timer.start(10)
+        if not getattr(self, "_alive", False):
+            return
+        if self._batch_ui_dirty:
+            self._batch_ui_dirty = False
+            self._sync_visible_batch_rows()
+        if self._render_queue and not self._render_timer.isActive():
+            self._render_timer.start(16)
 
     def closeEvent(self, event):
         self._alive = False
         self._render_timer.stop()
+        self._clear_rows()
+        for sig, slot in (
+            (self.task_manager.playlist_loaded, self._on_playlist_loaded),
+            (self.task_manager.playlist_probe_finished, self._on_playlist_probe_finished),
+            (self.task_manager.task_updated, self._on_task_updated),
+        ):
+            try:
+                sig.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
         super().closeEvent(event)
 
     def _selected_video_codec(self) -> str:
@@ -450,14 +471,27 @@ class PlaylistPage(QWidget):
         self.status_lbl.setText("Жагсаалтыг татаж байна...")
         self.task_manager.load_playlist(url)
 
+    @staticmethod
+    def _clear_focus_if_inside(widget: QWidget | None):
+        if widget is None or not shiboken6.isValid(widget):
+            return
+        focused = QApplication.focusWidget()
+        if focused is not None and (focused is widget or widget.isAncestorOf(focused)):
+            focused.clearFocus()
+
     def _clear_rows(self):
         self._render_timer.stop()
         self._render_gen += 1
         self._render_queue.clear()
+        self._all_videos.clear()
+        self._selected_indices.clear()
         self._sample_streams.clear()
         self.rows.clear()
         self._row_by_key.clear()
+        self._row_by_index.clear()
         self._task_row_map.clear()
+        self._task_video_map.clear()
+        self._batch_tasks.clear()
         self._batch_statuses.clear()
         self._active_progress_map.clear()
         self.batch_bar.setVisible(False)
@@ -465,17 +499,28 @@ class PlaylistPage(QWidget):
         self._refresh_stream_preview_combo()
         self._update_selected_counter()
 
-        while self.list_layout.count() > 1:
-            item = self.list_layout.takeAt(0)
-            w = item.widget()
-            if w and shiboken6.isValid(w):
-                try:
-                    w.blockSignals(True)
-                    w.hide()
-                    w.setParent(None)
-                    w.deleteLater()
-                except RuntimeError:
-                    pass
+        self._clear_focus_if_inside(self.list_container)
+        self.list_container.setUpdatesEnabled(False)
+        try:
+            while self.list_layout.count() > 1:
+                item = self.list_layout.takeAt(0)
+                w = item.widget()
+                if w and shiboken6.isValid(w):
+                    try:
+                        self._clear_focus_if_inside(w)
+                        w.blockSignals(True)
+                        w.hide()
+                        w.setParent(None)
+                        w.deleteLater()
+                    except RuntimeError:
+                        pass
+            self.list_layout.activate()
+        finally:
+            self.list_container.setUpdatesEnabled(True)
+        try:
+            self.scroll_area.verticalScrollBar().setValue(0)
+        except RuntimeError:
+            pass
 
     def _create_playlist_row(self, v: dict) -> _PlaylistRow:
         card = CardWidget()
@@ -486,11 +531,13 @@ class PlaylistPage(QWidget):
         cl.setContentsMargins(14, 7, 14, 7)
         cl.setSpacing(10)
 
+        v_idx = int(v.get("index") or 0)
         raw_t = str(v.get("title") or "").strip()
         short_t = raw_t if len(raw_t) <= 58 else raw_t[:55] + "..."
-        cb = CheckBox(f"#{v['index']:02d}  {short_t}")
+        cb = CheckBox(f"#{v_idx:02d}  {short_t}")
         cb.setToolTip(f"{raw_t}\n{v['url']}")
-        cb.setChecked(bool(v.get("_checked", True)))
+        is_checked = v_idx in self._selected_indices if self._all_videos else bool(v.get("_checked", True))
+        cb.setChecked(is_checked)
 
         btn_probe = ToolButton(FIF.SEARCH, card)
         btn_probe.setFixedSize(26, 26)
@@ -527,16 +574,25 @@ class PlaylistPage(QWidget):
             dur_lbl=dur,
             video=v,
         )
-        row_key = f"row:{self._render_gen}:{v['index']}"
+        row_key = f"row:{self._render_gen}:{v_idx}"
         self._row_by_key[row_key] = row
+        self._row_by_index[v_idx] = row
         self_ref = weakref.ref(self)
         target_url = str(v.get("url") or "")
         btn_probe.clicked.connect(lambda _=False, sr=self_ref, rk=row_key, u=target_url: PlaylistPage._trigger_row_probe(sr, rk, u))
-        cb.stateChanged.connect(lambda _s=0, sr=self_ref: PlaylistPage._on_row_checkbox_changed(sr))
+        cb.stateChanged.connect(lambda state=0, sr=self_ref, idx=v_idx: PlaylistPage._on_row_checkbox_changed(sr, idx, state))
 
         spec_txt, spec_tip = self._format_row_spec_text(row)
         spec_lbl.setText(spec_txt)
         spec_lbl.setToolTip(spec_tip)
+
+        tid = str(v.get("_task_id") or "")
+        if tid:
+            row.task_id = tid
+            self._task_row_map[tid] = row
+            cached_task = self._batch_tasks.get(tid)
+            if cached_task is not None:
+                self._sync_row_from_task(row, cached_task)
 
         self.rows.append(row)
         insert_pos = max(0, self.list_layout.count() - 1)
@@ -620,6 +676,7 @@ class PlaylistPage(QWidget):
                 self.playlist_title, len(videos), stats
             )
             self.status_lbl.setText(status_text)
+            self.status_lbl.setToolTip(status_text)
             logger.info("Playlist UI loaded: %s | stats=%s", status_text, stats)
 
             if notice_text and self.isVisible():
@@ -634,7 +691,13 @@ class PlaylistPage(QWidget):
                     parent=self,
                 )
 
-            self._render_queue = list(videos)
+            self._all_videos = list(videos)
+            self._selected_indices = {
+                int(v.get("index") or 0)
+                for v in self._all_videos
+                if bool(v.get("_checked", True))
+            }
+            self._render_queue = list(self._all_videos)
             self._update_selected_counter()
             self._render_next_chunk()
 
@@ -674,43 +737,57 @@ class PlaylistPage(QWidget):
             pass
 
     def _render_next_chunk(self):
-        if not getattr(self, "_alive", False) or not shiboken6.isValid(self) or not self._render_queue:
+        if not getattr(self, "_alive", False) or not shiboken6.isValid(self) or not self._render_queue or not self.isVisible():
             return
         try:
             chunk = self._render_queue[: self.CHUNK_SIZE]
             del self._render_queue[: self.CHUNK_SIZE]
             self.list_container.setUpdatesEnabled(False)
+            self._suppress_selection_signal = True
             try:
                 for v in chunk:
                     self._create_playlist_row(v)
+                self.list_layout.activate()
+                self.list_container.updateGeometry()
             finally:
+                self._suppress_selection_signal = False
                 self.list_container.setUpdatesEnabled(True)
-            self.list_layout.activate()
-            self.list_container.updateGeometry()
             self.list_container.update()
             self.scroll_area.viewport().update()
             if self._render_queue and self.isVisible():
-                self._render_timer.start(10)
+                self._render_timer.start(16)
         except RuntimeError:
             pass
 
     @staticmethod
-    def _on_row_checkbox_changed(self_ref: weakref.ref):
+    def _on_row_checkbox_changed(self_ref: weakref.ref, video_idx: int, state: int = 0):
         page = self_ref()
         if page is None or not getattr(page, "_alive", False) or not shiboken6.isValid(page):
             return
         if getattr(page, "_suppress_selection_signal", False):
             return
+        checked = Qt.CheckState(state) == Qt.CheckState.Checked
+        if checked:
+            page._selected_indices.add(video_idx)
+        else:
+            page._selected_indices.discard(video_idx)
+        row = page._row_by_index.get(video_idx)
+        if row is not None:
+            row.video["_checked"] = checked
         page._update_selected_counter()
 
     def _update_selected_counter(self):
         if not getattr(self, "_alive", False) or not shiboken6.isValid(self):
             return
         try:
-            total_count = len(self.rows) + len(self._render_queue)
-            selected_count = sum(
-                1 for r in self.rows if shiboken6.isValid(r.checkbox) and r.checkbox.isChecked()
-            ) + sum(1 for v in self._render_queue if bool(v.get("_checked", True)))
+            if self._all_videos:
+                total_count = len(self._all_videos)
+                selected_count = len(self._selected_indices)
+            else:
+                total_count = len(self.rows) + len(self._render_queue)
+                selected_count = sum(
+                    1 for r in self.rows if shiboken6.isValid(r.checkbox) and r.checkbox.isChecked()
+                ) + sum(1 for v in self._render_queue if bool(v.get("_checked", True)))
 
             if total_count > 0:
                 self.selected_badge.setText(f"Сонгогдсон: {selected_count} / {total_count}")
@@ -724,6 +801,14 @@ class PlaylistPage(QWidget):
             pass
 
     def _toggle_all(self, state: bool):
+        if self._all_videos:
+            if state:
+                self._selected_indices = {int(v.get("index") or 0) for v in self._all_videos}
+            else:
+                self._selected_indices.clear()
+            for v in self._all_videos:
+                v["_checked"] = state
+
         self._suppress_selection_signal = True
         try:
             for row in self.rows:
@@ -736,19 +821,16 @@ class PlaylistPage(QWidget):
         self._update_selected_counter()
 
     def _on_download_selected(self):
-        self._suppress_selection_signal = True
-        try:
-            while self._render_queue:
-                v = self._render_queue.pop(0)
-                row = self._create_playlist_row(v)
-                if "_checked" in v:
-                    row.checkbox.setChecked(bool(v["_checked"]))
-        finally:
-            self._suppress_selection_signal = False
-        self._update_selected_counter()
+        if self._all_videos:
+            selected_videos = [
+                v for v in self._all_videos if int(v.get("index") or 0) in self._selected_indices
+            ]
+        else:
+            selected_videos = [
+                r.video for r in self.rows if shiboken6.isValid(r.checkbox) and r.checkbox.isChecked()
+            ] + [v for v in self._render_queue if bool(v.get("_checked", True))]
 
-        selected_rows = [row for row in self.rows if row.checkbox.isChecked()]
-        if not selected_rows:
+        if not selected_videos:
             self.status_lbl.setText("Татах видео сонгоно уу!")
             return
 
@@ -768,6 +850,8 @@ class PlaylistPage(QWidget):
                 )
 
         self._task_row_map.clear()
+        self._task_video_map.clear()
+        self._batch_tasks.clear()
         self._batch_statuses.clear()
         self._active_progress_map.clear()
 
@@ -777,9 +861,7 @@ class PlaylistPage(QWidget):
         fmt = self.fmt_combo.currentText()
         req_vcodec = self._selected_video_codec()
         tasks_to_queue: list[DownloadTask] = []
-        row_for_idx: list[_PlaylistRow] = []
-        for row in selected_rows:
-            v = row.video
+        for v in selected_videos:
             task = DownloadTask(
                 url=v["url"],
                 format_code=fmt,
@@ -792,22 +874,22 @@ class PlaylistPage(QWidget):
                 video_codec=req_vcodec,
             )
             tasks_to_queue.append(task)
-            row_for_idx.append(row)
 
         existing_ids = set(self.task_manager.active_tasks.keys())
         canonical = self.task_manager.enqueue_batch(tasks_to_queue)
         unique_queued_ids: set[str] = set()
         reused_active = 0
-        for row, task in zip(row_for_idx, canonical):
-            row.task_id = task.task_id
-            self._task_row_map[task.task_id] = row
+        for v, task in zip(selected_videos, canonical):
+            v["_task_id"] = task.task_id
+            self._task_video_map[task.task_id] = v
+            self._batch_tasks[task.task_id] = task
             self._batch_statuses[task.task_id] = task.status
-            if task.status == DownloadStatus.DOWNLOADING:
-                self._set_row_badge(row, f"Татаж байна {task.progress:.0f}%", CYAN)
-            elif task.status == DownloadStatus.MERGING:
-                self._set_row_badge(row, "Merge хийж байна", ORANGE)
-            else:
-                self._set_row_badge(row, "Дараалалд", MUTED)
+            v_idx = int(v.get("index") or 0)
+            row = self._row_by_index.get(v_idx)
+            if row is not None and shiboken6.isValid(row.card):
+                row.task_id = task.task_id
+                self._task_row_map[task.task_id] = row
+                self._sync_row_from_task(row, task)
             if task.task_id in existing_ids:
                 reused_active += 1
             unique_queued_ids.add(task.task_id)
@@ -815,10 +897,11 @@ class PlaylistPage(QWidget):
         newly_queued = len(unique_queued_ids - existing_ids)
         batch_dups = max(0, len(tasks_to_queue) - len(unique_queued_ids))
         logger.info(
-            "Playlist batch queued: title=%r total_rows=%d selected=%d unique_batch=%d new=%d reused_active=%d batch_dups=%d fmt=%s codec=%s conc=%d",
+            "Playlist batch queued: title=%r total_videos=%d rendered_rows=%d selected=%d unique_batch=%d new=%d reused_active=%d batch_dups=%d fmt=%s codec=%s conc=%d",
             self.playlist_title,
+            len(self._all_videos) or len(self.rows),
             len(self.rows),
-            len(selected_rows),
+            len(selected_videos),
             len(unique_queued_ids),
             newly_queued,
             reused_active,
@@ -836,11 +919,12 @@ class PlaylistPage(QWidget):
         self._update_batch_summary()
 
     def _on_stop_batch(self):
-        if not self._task_row_map:
+        target_ids = list(self._task_video_map.keys() or self._task_row_map.keys())
+        if not target_ids:
             return
-        logger.info("Playlist batch stop requested: active_rows=%d", len(self._task_row_map))
+        logger.info("Playlist batch stop requested: active_tasks=%d", len(target_ids))
         self.btn_stop.setEnabled(False)
-        self.task_manager.cancel_batch(list(self._task_row_map.keys()))
+        self.task_manager.cancel_batch(target_ids)
 
     @staticmethod
     def _set_row_badge(row: _PlaylistRow, text: str, color: str, tip: str = ""):
@@ -874,45 +958,77 @@ class PlaylistPage(QWidget):
         except RuntimeError:
             pass
 
+    def _sync_row_from_task(self, row: _PlaylistRow, task: DownloadTask):
+        if not shiboken6.isValid(row.card):
+            return
+        self._update_row_live_spec(row, task)
+        st = task.status
+        if st == DownloadStatus.QUEUED:
+            self._set_row_badge(row, "Дараалалд", MUTED)
+        elif st == DownloadStatus.DOWNLOADING:
+            pct = float(task.progress or 0.0)
+            spd = task.speed_text or "—"
+            self._set_row_badge(row, f"Татаж байна {pct:.0f}%", CYAN, tip=f"{spd} • {task.eta_text}")
+        elif st == DownloadStatus.MERGING:
+            self._set_row_badge(row, "Merge хийж байна", ORANGE)
+        elif st == DownloadStatus.PAUSED:
+            self._set_row_badge(row, f"Түр зогссон {task.progress:.0f}%", ORANGE)
+        elif st == DownloadStatus.COMPLETED:
+            badge = f" {task.codec_badge}".rstrip() if task.codec_badge else ""
+            is_fallback = "fallback" in badge.lower()
+            color = ORANGE if is_fallback else GREEN
+            self._set_row_badge(row, f"Дууссан ✓{badge}", color)
+        elif st == DownloadStatus.FAILED:
+            err_tip = (task.error_message or "Алдаа гарлаа")[:240]
+            self._set_row_badge(row, "Алдаа", RED, tip=err_tip)
+        elif st == DownloadStatus.CANCELLED:
+            self._set_row_badge(row, "Цуцлагдсан", MUTED)
+
+    def _sync_visible_batch_rows(self):
+        if not getattr(self, "_alive", False) or not shiboken6.isValid(self):
+            return
+        try:
+            self.list_container.setUpdatesEnabled(False)
+            try:
+                for tid, row in list(self._task_row_map.items()):
+                    task = self._batch_tasks.get(tid)
+                    if task is not None and shiboken6.isValid(row.card):
+                        self._sync_row_from_task(row, task)
+            finally:
+                self.list_container.setUpdatesEnabled(True)
+            self._update_batch_summary()
+        except RuntimeError:
+            pass
+
     def _on_task_updated(self, task: DownloadTask):
         if not getattr(self, "_alive", False) or not shiboken6.isValid(self):
             return
+        video_meta = self._task_video_map.get(task.task_id)
         row = self._task_row_map.get(task.task_id)
-        if row is None or not shiboken6.isValid(row.card):
+        if video_meta is None and (row is None or not shiboken6.isValid(row.card)):
             return
         try:
             st = task.status
+            self._batch_tasks[task.task_id] = task
             self._batch_statuses[task.task_id] = st
-            v_idx = int(row.video.get("index") or 0)
-            self._update_row_live_spec(row, task)
+            v_info = video_meta if video_meta is not None else row.video
+            v_idx = int(v_info.get("index") or 0)
 
-            if st == DownloadStatus.QUEUED:
+            if st in (DownloadStatus.QUEUED, DownloadStatus.PAUSED, DownloadStatus.COMPLETED, DownloadStatus.FAILED, DownloadStatus.CANCELLED):
                 self._active_progress_map.pop(task.task_id, None)
-                self._set_row_badge(row, "Дараалалд", MUTED)
             elif st == DownloadStatus.DOWNLOADING:
                 pct = float(task.progress or 0.0)
                 spd = task.speed_text or "—"
-                self._active_progress_map[task.task_id] = (v_idx, row.video.get("title", ""), pct, spd)
-                self._set_row_badge(row, f"Татаж байна {pct:.0f}%", CYAN, tip=f"{spd} • {task.eta_text}")
+                self._active_progress_map[task.task_id] = (v_idx, v_info.get("title", ""), pct, spd)
             elif st == DownloadStatus.MERGING:
-                self._active_progress_map[task.task_id] = (v_idx, row.video.get("title", ""), 99.0, "Merge хийж байна...")
-                self._set_row_badge(row, "Merge хийж байна", ORANGE)
-            elif st == DownloadStatus.PAUSED:
-                self._active_progress_map.pop(task.task_id, None)
-                self._set_row_badge(row, f"Түр зогссон {task.progress:.0f}%", ORANGE)
-            elif st == DownloadStatus.COMPLETED:
-                self._active_progress_map.pop(task.task_id, None)
-                badge = f" {task.codec_badge}".rstrip() if task.codec_badge else ""
-                is_fallback = "fallback" in badge.lower()
-                color = ORANGE if is_fallback else GREEN
-                self._set_row_badge(row, f"Дууссан ✓{badge}", color)
-            elif st == DownloadStatus.FAILED:
-                self._active_progress_map.pop(task.task_id, None)
-                err_tip = (task.error_message or "Алдаа гарлаа")[:240]
-                self._set_row_badge(row, "Алдаа", RED, tip=err_tip)
-            elif st == DownloadStatus.CANCELLED:
-                self._active_progress_map.pop(task.task_id, None)
-                self._set_row_badge(row, "Цуцлагдсан", MUTED)
+                self._active_progress_map[task.task_id] = (v_idx, v_info.get("title", ""), 99.0, "Merge хийж байна...")
+
+            if not self.isVisible():
+                self._batch_ui_dirty = True
+                return
+
+            if row is not None and shiboken6.isValid(row.card):
+                self._sync_row_from_task(row, task)
 
             self._update_batch_summary()
         except RuntimeError:

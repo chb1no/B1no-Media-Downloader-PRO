@@ -2,7 +2,7 @@ import logging
 import urllib.request
 from pathlib import Path
 import shiboken6
-from PySide6.QtCore import Qt, QRunnable, QThreadPool, Signal
+from PySide6.QtCore import Qt, QRunnable, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPixmap
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
@@ -168,6 +168,11 @@ class DownloadPage(QWidget):
         self._storyboard_inflight: set[tuple[int, int]] = set()
         self._storyboard_gen: int = 0
         self._fallback_preview_pm: QPixmap | None = None
+        self._last_recent_sig: tuple | None = None
+
+        self._recent_timer = QTimer(self)
+        self._recent_timer.setSingleShot(True)
+        self._recent_timer.timeout.connect(self._refresh_recent)
 
         self._build()
         self._connect_signals()
@@ -505,9 +510,9 @@ class DownloadPage(QWidget):
         gl.addWidget(self.graph)
         right.addWidget(graph_card)
 
-        recent = NeonCard(12)
-        recent.setFixedWidth(350)
-        self.recent_layout = QVBoxLayout(recent)
+        self.recent_card = NeonCard(12)
+        self.recent_card.setFixedWidth(350)
+        self.recent_layout = QVBoxLayout(self.recent_card)
         self.recent_layout.setContentsMargins(20, 14, 20, 14)
         self.recent_layout.setSpacing(8)
         self.recent_layout.addWidget(self.label("RECENT FILES", CYAN))
@@ -515,7 +520,7 @@ class DownloadPage(QWidget):
         self.recent_items_box.setSpacing(6)
         self.recent_layout.addLayout(self.recent_items_box)
         self.recent_layout.addStretch()
-        right.addWidget(recent, 1)
+        right.addWidget(self.recent_card, 1)
 
     def _stat_box(self, icon: FIF, text: str) -> tuple[QWidget, QLabel]:
         box = QWidget()
@@ -567,8 +572,24 @@ class DownloadPage(QWidget):
         if getattr(self, "_alive", False) and getattr(self, "_recent_dirty", False):
             self.refresh()
 
+    def hideEvent(self, event):
+        self._recent_timer.stop()
+        super().hideEvent(event)
+
     def closeEvent(self, event):
         self._alive = False
+        self._recent_timer.stop()
+        self._reset_preview_state()
+        for sig, slot in (
+            (self.task_manager.analyze_finished, self._on_analyze_done),
+            (self.task_manager.task_updated, self._on_task_updated),
+            (self.task_manager.tasks_changed, self._on_tasks_changed_recent),
+            (self.task_manager.tasks_cleared, self._on_tasks_changed_recent),
+        ):
+            try:
+                sig.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
         super().closeEvent(event)
 
     def _on_cookie_changed(self, text: str):
@@ -1110,7 +1131,7 @@ class DownloadPage(QWidget):
             return
         if self.isVisible():
             self._recent_dirty = False
-            self._refresh_recent()
+            self._recent_timer.start(180)
         else:
             self._recent_dirty = True
 
@@ -1166,61 +1187,75 @@ class DownloadPage(QWidget):
                 else:
                     self.preview_sub.setStyleSheet(f"color:{MUTED};font-size:13px;background:transparent;")
                     self.preview_sub.setText("Таталт цуцлагдлаа.")
-                self._refresh_recent()
+                self._on_tasks_changed_recent()
         except RuntimeError:
             pass
+
+    @staticmethod
+    def _reveal_recent_target(f_path: str, s_dir: str):
+        target = f_path if (f_path and Path(f_path).exists()) else (s_dir if (s_dir and Path(s_dir).exists()) else "")
+        if target:
+            reveal_in_folder(target)
 
     def _refresh_recent(self):
         if not getattr(self, "_alive", False) or not shiboken6.isValid(self):
             return
-        while self.recent_items_box.count():
-            item = self.recent_items_box.takeAt(0)
-            w = item.widget()
-            if w and shiboken6.isValid(w):
-                try:
-                    w.blockSignals(True)
-                    w.hide()
-                    w.setParent(None)
-                    w.deleteLater()
-                except RuntimeError:
-                    pass
-
         rows = self.db.get_recent_tasks(limit=4)
-        if not rows:
-            lbl = CaptionLabel("Одоогоор татсан файл алга")
-            lbl.setStyleSheet(f"color:{MUTED};font-size:12px;background:transparent;")
-            self.recent_items_box.addWidget(lbl)
+        sig = tuple((r["task_id"], r["status"], r["title"]) for r in rows)
+        if sig == self._last_recent_sig:
             return
+        self._last_recent_sig = sig
 
-        for r in rows:
-            st = r["status"]
-            icon = FIF.COMPLETED if st == "COMPLETED" else (FIF.PAUSE if st == "PAUSED" else FIF.CLOSE)
-            col = GREEN if st == "COMPLETED" else (ORANGE if st == "PAUSED" else RED)
-            title = (r["title"] or r["url"])[:34]
+        self.recent_card.setUpdatesEnabled(False)
+        try:
+            while self.recent_items_box.count():
+                item = self.recent_items_box.takeAt(0)
+                w = item.widget()
+                if w and shiboken6.isValid(w):
+                    try:
+                        w.blockSignals(True)
+                        w.hide()
+                        w.setParent(None)
+                        w.deleteLater()
+                    except RuntimeError:
+                        pass
 
-            row_w = QWidget()
-            rl = QHBoxLayout(row_w)
-            rl.setContentsMargins(0, 2, 0, 2)
-            rl.setSpacing(8)
+            if not rows:
+                lbl = CaptionLabel("Одоогоор татсан файл алга")
+                lbl.setStyleSheet(f"color:{MUTED};font-size:12px;background:transparent;")
+                self.recent_items_box.addWidget(lbl)
+                return
 
-            ico = QLabel()
-            ico.setFixedSize(14, 14)
-            ico.setPixmap(icon.icon(Theme.DARK, QColor(col)).pixmap(13, 13))
+            for r in rows:
+                st = r["status"]
+                icon = FIF.COMPLETED if st == "COMPLETED" else (FIF.PAUSE if st == "PAUSED" else FIF.CLOSE)
+                col = GREEN if st == "COMPLETED" else (ORANGE if st == "PAUSED" else RED)
+                title = (r["title"] or r["url"])[:34]
 
-            lbl = CaptionLabel(title)
-            lbl.setStyleSheet(f"color:{col};font-size:12px;font-weight:600;background:transparent;")
+                row_w = QWidget()
+                rl = QHBoxLayout(row_w)
+                rl.setContentsMargins(0, 2, 0, 2)
+                rl.setSpacing(8)
 
-            rl.addWidget(ico)
-            rl.addWidget(lbl, 1)
+                ico = QLabel()
+                ico.setFixedSize(14, 14)
+                ico.setPixmap(icon.icon(Theme.DARK, QColor(col)).pixmap(13, 13))
 
-            f_path = r["file_path"] if "file_path" in r.keys() else ""
-            s_dir = r["save_dir"] if "save_dir" in r.keys() else ""
-            reveal_target = f_path if (f_path and Path(f_path).exists()) else (s_dir if (s_dir and Path(s_dir).exists()) else "")
-            if reveal_target:
-                btn_rev = ToolButton(FIF.FOLDER)
-                btn_rev.setFixedSize(26, 24)
-                btn_rev.setToolTip("Хавтаст харуулах (файл сонгох)")
-                btn_rev.clicked.connect(lambda _=False, p=reveal_target: reveal_in_folder(p))
-                rl.addWidget(btn_rev)
+                lbl = CaptionLabel(title)
+                lbl.setStyleSheet(f"color:{col};font-size:12px;font-weight:600;background:transparent;")
 
-            self.recent_items_box.addWidget(row_w)
+                rl.addWidget(ico)
+                rl.addWidget(lbl, 1)
+
+                f_path = r["file_path"] if "file_path" in r.keys() else ""
+                s_dir = r["save_dir"] if "save_dir" in r.keys() else ""
+                if f_path or s_dir:
+                    btn_rev = ToolButton(FIF.FOLDER)
+                    btn_rev.setFixedSize(26, 24)
+                    btn_rev.setToolTip("Хавтаст харуулах (файл сонгох)")
+                    btn_rev.clicked.connect(lambda _=False, fp=f_path, sd=s_dir: DownloadPage._reveal_recent_target(fp, sd))
+                    rl.addWidget(btn_rev)
+
+                self.recent_items_box.addWidget(row_w)
+        finally:
+            self.recent_card.setUpdatesEnabled(True)

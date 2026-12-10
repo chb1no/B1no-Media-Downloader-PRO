@@ -2,7 +2,7 @@ import math
 from PySide6.QtCore import Qt, QRectF, QPointF
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen, QFont, QPainterPath, QBrush
 from PySide6.QtWidgets import QPushButton, QWidget
-from qfluentwidgets import CardWidget, PrimaryPushButton, isDarkTheme
+from qfluentwidgets import CardWidget, PrimaryPushButton, SmoothScrollArea, isDarkTheme
 from ui.theme import (
     BG_ALT,
     BG_DARK,
@@ -260,6 +260,47 @@ class GraphWidget(QWidget):
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(TEXT))
         p.drawEllipse(last, 3.0, 3.0)
+
+
+class FastScrollArea(SmoothScrollArea):
+    """SmoothScrollArea with physical-pixel scroll alignment and fast bit-blit scrolling."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setViewportMargins(0, 0, 12, 0)
+        delegate = getattr(self, "delegate", None)
+        bar = getattr(delegate, "vScrollBar", None) if delegate is not None else None
+        if bar is not None:
+            try:
+                bar.valueChanged.disconnect(self.verticalScrollBar().setValue)
+                bar.valueChanged.connect(self._on_scroll_value_changed)
+            except (RuntimeError, TypeError):
+                pass
+
+    def scrollContentsBy(self, dx: int, dy: int):
+        widget = self.widget()
+        can_opaque = bool(
+            widget is not None
+            and widget.autoFillBackground()
+            and widget.testAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        )
+        if can_opaque:
+            widget.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
+        try:
+            super().scrollContentsBy(dx, dy)
+        finally:
+            if can_opaque and widget is not None:
+                widget.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, False)
+        if widget is not None and dy > 0:
+            widget.update(0, dy - widget.y(), widget.width(), 1)
+
+    def _on_scroll_value_changed(self, value: int):
+        bar = self.verticalScrollBar()
+        if value < bar.maximum():
+            ratio = self.devicePixelRatioF()
+            step = next((n for n in (1, 2, 4) if (n * ratio).is_integer()), 1)
+            value -= value % step
+        bar.setValue(value)
 
 
 WaveformWidget = GraphWidget

@@ -5,7 +5,7 @@ from pathlib import Path
 import shiboken6
 from PySide6.QtCore import Qt, QRunnable, QThreadPool, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QSizePolicy
+from PySide6.QtWidgets import QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QSizePolicy
 from qfluentwidgets import (
     CaptionLabel,
     CardWidget,
@@ -75,6 +75,8 @@ class TaskRowWidget(CardWidget):
         self.task_manager = task_manager
         self.mode = mode
         self._disposed = False
+        self._last_visual_state: tuple | None = None
+        self._last_status_style: DownloadStatus | None = None
         self.setBorderRadius(10)
         self.setClickEnabled(False)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -162,6 +164,21 @@ class TaskRowWidget(CardWidget):
         try:
             self.task = task
             clean_title = _clean_display_title(task.title)
+            st = task.status
+            state_sig = (
+                clean_title,
+                st,
+                round(float(task.progress or 0.0), 1),
+                task.speed_text,
+                task.eta_text,
+                task.error_message,
+                task.total_bytes,
+                task.format_code,
+            )
+            if state_sig == self._last_visual_state:
+                return
+            self._last_visual_state = state_sig
+
             short_title = clean_title if len(clean_title) <= 68 else clean_title[:65] + "..."
             self.lbl_title.setText(short_title)
 
@@ -172,7 +189,6 @@ class TaskRowWidget(CardWidget):
             meta_parts.append(task.created_at)
             self.lbl_meta.setText("  •  ".join(p for p in meta_parts if p))
 
-            st = task.status
             show_bar = st in (
                 DownloadStatus.DOWNLOADING,
                 DownloadStatus.MERGING,
@@ -181,37 +197,46 @@ class TaskRowWidget(CardWidget):
             )
             self.bar.setVisible(show_bar)
 
+            style_changed = st != self._last_status_style
             if st == DownloadStatus.COMPLETED:
                 self.bar.setValue(100)
-                self.lbl_status.setStyleSheet(f"color:{GREEN};font-size:12px;font-weight:600;background:transparent;")
+                if style_changed:
+                    self.lbl_status.setStyleSheet(f"color:{GREEN};font-size:12px;font-weight:600;background:transparent;")
                 self.lbl_status.setText("Дууссан ✓" if self.mode == "COMPLETED" else "Амжилттай дууссан (100%)")
             elif st == DownloadStatus.DOWNLOADING:
                 self.bar.setValue(int(task.progress))
-                self.lbl_status.setStyleSheet(f"color:{CYAN};font-size:12px;font-weight:600;background:transparent;")
+                if style_changed:
+                    self.lbl_status.setStyleSheet(f"color:{CYAN};font-size:12px;font-weight:600;background:transparent;")
                 self.lbl_status.setText(
                     f"Татаж байна: {task.progress:.1f}%   |   {task.speed_text}   |   Үлдсэн: {task.eta_text}"
                 )
             elif st == DownloadStatus.MERGING:
                 self.bar.setValue(99)
-                self.lbl_status.setStyleSheet(f"color:{ORANGE};font-size:12px;font-weight:600;background:transparent;")
+                if style_changed:
+                    self.lbl_status.setStyleSheet(f"color:{ORANGE};font-size:12px;font-weight:600;background:transparent;")
                 self.lbl_status.setText("Merge хийж байна...")
             elif st == DownloadStatus.QUEUED:
                 self.bar.setValue(int(task.progress))
-                self.lbl_status.setStyleSheet(f"color:{MUTED};font-size:12px;font-weight:600;background:transparent;")
+                if style_changed:
+                    self.lbl_status.setStyleSheet(f"color:{MUTED};font-size:12px;font-weight:600;background:transparent;")
                 self.lbl_status.setText("Дараалалд хүлээж байна...")
             elif st == DownloadStatus.PAUSED:
                 self.bar.setValue(int(task.progress))
-                self.lbl_status.setStyleSheet(f"color:{ORANGE};font-size:12px;font-weight:600;background:transparent;")
+                if style_changed:
+                    self.lbl_status.setStyleSheet(f"color:{ORANGE};font-size:12px;font-weight:600;background:transparent;")
                 self.lbl_status.setText(f"Түр зогссон ({task.progress:.1f}%)")
             elif st == DownloadStatus.FAILED:
                 self.bar.setValue(int(task.progress))
-                self.lbl_status.setStyleSheet(f"color:{RED};font-size:12px;font-weight:600;background:transparent;")
+                if style_changed:
+                    self.lbl_status.setStyleSheet(f"color:{RED};font-size:12px;font-weight:600;background:transparent;")
                 err = (task.error_message or "Алдаа гарлаа")[:55]
                 self.lbl_status.setText(f"Алдаа: {err}")
             elif st == DownloadStatus.CANCELLED:
                 self.bar.setValue(int(task.progress))
-                self.lbl_status.setStyleSheet(f"color:{MUTED};font-size:12px;font-weight:600;background:transparent;")
+                if style_changed:
+                    self.lbl_status.setStyleSheet(f"color:{MUTED};font-size:12px;font-weight:600;background:transparent;")
                 self.lbl_status.setText("Цуцлагдсан")
+            self._last_status_style = st
 
             self.btn_pause.setVisible(st == DownloadStatus.DOWNLOADING)
             self.btn_resume.setVisible(st in (DownloadStatus.PAUSED, DownloadStatus.FAILED, DownloadStatus.CANCELLED))
@@ -337,7 +362,7 @@ class TaskListPage(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        if getattr(self, "_alive", False) and _is_qt_valid(self):
+        if getattr(self, "_alive", False) and _is_qt_valid(self) and not self._dirty:
             self._sync_layout_paint()
 
     def hideEvent(self, event):
@@ -368,6 +393,9 @@ class TaskListPage(QWidget):
         if not _is_qt_valid(row):
             return
         try:
+            focused = QApplication.focusWidget()
+            if focused is not None and (focused is row or row.isAncestorOf(focused)):
+                focused.clearFocus()
             row._disposed = True
             row.blockSignals(True)
             row.hide()
@@ -544,10 +572,14 @@ class TaskListPage(QWidget):
                 return
             if not force and not self._dirty:
                 if self.isVisible():
-                    for tid, row in list(self._rows.items()):
-                        latest = self.task_manager.active_tasks.get(tid) or self._cached_db_tasks.get(tid)
-                        if latest is not None and _is_qt_valid(row):
-                            row.update_from_task(latest)
+                    self.container.setUpdatesEnabled(False)
+                    try:
+                        for tid, row in list(self._rows.items()):
+                            latest = self.task_manager.active_tasks.get(tid) or self._cached_db_tasks.get(tid)
+                            if latest is not None and _is_qt_valid(row):
+                                row.update_from_task(latest)
+                    finally:
+                        self.container.setUpdatesEnabled(True)
                 return
             self._perform_refresh()
         except RuntimeError:
